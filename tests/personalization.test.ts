@@ -204,6 +204,12 @@ describe('nutrition targets', () => {
     expect(heavy.totalNutrition.calories).toBeGreaterThan(light.totalNutrition.calories * 1.3);
   });
 
+  it('changes food choices across different weight goals', () => {
+    const loseWeight = served(planFor({ profile: { goal: 'lose-fat' } }));
+    const gainWeight = served(planFor({ profile: { goal: 'gain-weight' } }));
+    expect(loseWeight).not.toEqual(gainWeight);
+  });
+
   it('lands near the calorie target rather than ignoring it', () => {
     // The original engine computed a 1,780 kcal target and served 1,400.
     for (const plan of chainedWeek()) {

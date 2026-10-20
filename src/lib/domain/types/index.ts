@@ -994,6 +994,7 @@ export interface EngineInput {
 
 export interface UserSettings {
   readonly theme: 'light' | 'dark' | 'system';
+  readonly liquidGlass: boolean;
   readonly reduceMotion: boolean;
   readonly textScale: 1 | 1.15 | 1.3;
   readonly notifications: NotificationSettings;

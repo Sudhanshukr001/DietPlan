@@ -42,7 +42,8 @@ export function defaultHealth(userId = 'default'): HealthPreference {
 
 export function defaultSettings(): UserSettings {
   return {
-    theme: 'system',
+    theme: 'light',
+    liquidGlass: false,
     reduceMotion: false,
     textScale: 1,
     notifications: DEFAULT_SETTINGS,

@@ -68,7 +68,17 @@ describe('migration', () => {
     expect(s.profile?.sex).toBe('prefer-not-to-say');
     expect(s.profile?.units).toBe('metric');
     expect(s.diet.dietType).toBe('vegetarian');
-    expect(s.settings.theme).toBe('system');
+    expect(s.settings.theme).toBe('light');
+  });
+
+  it('migrates the old Liquid Glass theme into an independent effect', () => {
+    const legacy = migrate({ settings: { theme: 'liquid-glass' } });
+    expect(legacy.settings.theme).toBe('light');
+    expect(legacy.settings.liquidGlass).toBe(true);
+
+    const combined = migrate({ settings: { ...defaultSettings(), theme: 'dark', liquidGlass: true } });
+    expect(combined.settings.theme).toBe('dark');
+    expect(combined.settings.liquidGlass).toBe(true);
   });
 
   it('drops allergy keys that do not exist in the food database', () => {

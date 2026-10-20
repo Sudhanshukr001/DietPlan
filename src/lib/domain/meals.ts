@@ -1347,6 +1347,38 @@ function scoreFood(food: Food, slot: MealSlot, ctx: Ctx): ScoredFood | null {
   // and a week of soy is not a varied plan.
   score += Math.min(9, food.nutrition.protein * 0.7);
 
+  // Let the user's actual goal and daily protein target influence which protein
+  // wins, not only how large its portion becomes. Keep this within a modest band
+  // so rotation, local availability and pantry signals still matter.
+  const goal = input.profile.goal;
+  const proteinFood = food.category === 'protein' || food.category === 'legume' || food.category === 'egg-meat' || food.category === 'dairy';
+  if (proteinFood && (slot === 'breakfast' || slot === 'lunch' || slot === 'dinner')) {
+    const proteinFocused = goal === 'build-muscle' || goal === 'improve-fitness' || goal === 'lose-fat';
+    const targetPressure = Math.min(1.5, Math.max(0.7, input.targets.protein / 70));
+    score += Math.min(17, food.nutrition.protein * 0.48 * targetPressure * (proteinFocused ? 1.55 : 1));
+
+    // Under a tight daily budget, prefer affordable protein density while still
+    // allowing the user's pantry and variety history to win when appropriate.
+    if (input.dailyBudget < 200 && food.nutrition.protein > 0) {
+      const rupeesPerProteinGram = (food.price.typicalPrice * ctx.multiplier) / (food.nutrition.protein * 10);
+      const valueBonus = Math.max(0, Math.min(12, 8 - rupeesPerProteinGram * 1.6));
+      score += valueBonus * (input.dailyBudget < 110 ? 1.15 : 0.75);
+      if (valueBonus >= 4) reasons.push('good protein for your budget');
+    }
+  }
+
+  // Make weight goals affect the foods chosen as well as serving size. This
+  // favors filling, protein/fiber-rich choices for fat loss and energy-dense
+  // choices for weight gain, without overriding allergy, budget or rotation rules.
+  const kcalPer100g = food.nutrition.calories;
+  if (goal === 'gain-weight' && ['breakfast', 'snack', 'lunch', 'dinner'].includes(slot)) {
+    score += Math.min(10, Math.max(0, (kcalPer100g - 110) / 32));
+  } else if (goal === 'lose-fat') {
+    const satiety = food.nutrition.protein * 0.26 + food.nutrition.fiber * 0.48;
+    const energyPenalty = Math.max(0, kcalPer100g - 100) * 0.025;
+    score += Math.max(-5, Math.min(9, satiety - energyPenalty));
+  }
+
   // The anti-repetition term. Produce is judged across the whole day rather than
   // per slot: "beans again" is what a reader of the week notices, not "beans at
   // lunch again", so it gets the stricter ruleset too.

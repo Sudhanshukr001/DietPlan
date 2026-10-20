@@ -77,9 +77,92 @@
   --ease-spring: cubic-bezier(0.22, 1.2, 0.36, 1);
 }
 
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --color-bg: #171b1b;
+  --color-bg-tint: #202726;
+  --color-surface: #222827;
+  --color-surface-2: #292f2e;
+  --color-surface-3: #343b39;
+  --color-surface-glass: rgb(34 40 39 / 0.9);
+  --color-ink: #f2f3ef;
+  --color-ink-2: #c9cfca;
+  --color-ink-3: #aab2ac;
+  --color-ink-4: #909b94;
+  --color-accent: #63c7a5;
+  --color-accent-hover: #76d7b5;
+  --color-accent-soft: #263f36;
+  --color-accent-soft-2: #315345;
+  --color-accent-line: #426e5e;
+  --color-accent-ink: #10231b;
+  --color-warm: #efad6d;
+  --color-warm-soft: #3b2e22;
+  --color-warm-line: #725239;
+  --color-calm: #8eafff;
+  --color-calm-soft: #26334e;
+  --color-calm-line: #405577;
+  --color-plum: #bba4f0;
+  --color-plum-soft: #352d46;
+  --color-alert: #ff9890;
+  --color-alert-soft: #452927;
+  --color-alert-line: #79443f;
+  --color-line: #363d3b;
+  --color-line-strong: #4b5551;
+  --color-field: #282e2d;
+  --color-field-border: #65716b;
+  --color-field-border-hover: #91a098;
+  --edge-light: rgb(255 255 255 / 0.15);
+  --gradient-accent: linear-gradient(135deg, #73dfb8 0%, #53cba1 55%, #41b38b 100%);
+  --gradient-accent-soft: linear-gradient(140deg, #293d36 0%, #24332e 100%);
+  --gradient-warm: linear-gradient(135deg, #e8a766 0%, #c97837 60%, #9f552a 100%);
+  --gradient-calm: linear-gradient(135deg, #779ce8 0%, #476ebd 100%);
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-theme='system'] {
+    color-scheme: dark;
+    --color-bg: #171b1b;
+    --color-bg-tint: #202726;
+    --color-surface: #222827;
+    --color-surface-2: #292f2e;
+    --color-surface-3: #343b39;
+    --color-surface-glass: rgb(34 40 39 / 0.9);
+    --color-ink: #f2f3ef;
+    --color-ink-2: #c9cfca;
+    --color-ink-3: #aab2ac;
+    --color-ink-4: #909b94;
+    --color-accent: #63c7a5;
+    --color-accent-hover: #76d7b5;
+    --color-accent-soft: #263f36;
+    --color-accent-soft-2: #315345;
+    --color-accent-line: #426e5e;
+    --color-accent-ink: #10231b;
+    --color-warm: #efad6d;
+    --color-warm-soft: #3b2e22;
+    --color-warm-line: #725239;
+    --color-calm: #8eafff;
+    --color-calm-soft: #26334e;
+    --color-calm-line: #405577;
+    --color-plum: #bba4f0;
+    --color-plum-soft: #352d46;
+    --color-alert: #ff9890;
+    --color-alert-soft: #452927;
+    --color-alert-line: #79443f;
+    --color-line: #363d3b;
+    --color-line-strong: #4b5551;
+    --color-field: #282e2d;
+    --color-field-border: #65716b;
+    --color-field-border-hover: #91a098;
+    --edge-light: rgb(255 255 255 / 0.15);
+    --gradient-accent: linear-gradient(135deg, #73dfb8 0%, #53cba1 55%, #41b38b 100%);
+    --gradient-accent-soft: linear-gradient(140deg, #293d36 0%, #24332e 100%);
+    --gradient-warm: linear-gradient(135deg, #e8a766 0%, #c97837 60%, #9f552a 100%);
+    --gradient-calm: linear-gradient(135deg, #779ce8 0%, #476ebd 100%);
+  }
+}
+
 @layer base {
-  /* Light only, on purpose: a warm paper theme that stays easy on the eyes.
-     Declaring it keeps native scrollbars, pickers and form widgets light too. */
+  /* Light is the safe default. Explicit dark/system choices override this below. */
   :root {
     color-scheme: light;
   }
@@ -112,6 +195,16 @@
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
     overscroll-behavior-y: none;
+  }
+
+  html[data-theme='dark'] body {
+    background: radial-gradient(120% 60% at 50% -10%, rgb(71 135 111 / 0.16), transparent 60%), var(--color-bg);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    html[data-theme='system'] body {
+      background: radial-gradient(120% 60% at 50% -10%, rgb(71 135 111 / 0.16), transparent 60%), var(--color-bg);
+    }
   }
 
   /* Tabular numerals everywhere a metric can change, so digits don't jitter. */
@@ -158,6 +251,22 @@
   .card {
     @apply relative rounded-2xl border border-line/80 bg-surface;
     box-shadow: var(--shadow-subtle), var(--shadow-inset);
+  }
+
+  html[data-glass='true'] .card {
+    border-color: var(--color-line-strong);
+    background-color: color-mix(in srgb, var(--color-surface) 64%, transparent);
+    background-image: linear-gradient(
+      145deg,
+      color-mix(in srgb, var(--color-surface) 94%, white 6%),
+      color-mix(in srgb, var(--color-surface) 36%, transparent) 72%
+    );
+    box-shadow:
+      0 22px 56px -30px color-mix(in srgb, var(--color-ink) 24%, transparent),
+      inset 0 1px 1px color-mix(in srgb, var(--color-surface) 94%, white 6%),
+      inset 0 -1px 0 color-mix(in srgb, var(--color-line-strong) 65%, transparent);
+    backdrop-filter: blur(28px) saturate(1.22);
+    -webkit-backdrop-filter: blur(28px) saturate(1.22);
   }
 
   /* Section rhythm */
@@ -207,6 +316,46 @@
     background: var(--color-surface-glass);
     backdrop-filter: blur(14px) saturate(1.4);
     -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  }
+
+  html[data-glass='true'] .glass {
+    border-color: var(--color-line-strong);
+    background-color: color-mix(in srgb, var(--color-surface-glass) 82%, transparent);
+    background-image: linear-gradient(
+      115deg,
+      color-mix(in srgb, var(--color-surface-glass) 94%, white 6%),
+      color-mix(in srgb, var(--color-surface-glass) 72%, transparent) 48%,
+      color-mix(in srgb, var(--color-surface-glass) 88%, white 12%)
+    );
+    box-shadow:
+      0 14px 38px -22px color-mix(in srgb, var(--color-ink) 28%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--color-surface-glass) 94%, white 6%);
+    backdrop-filter: blur(30px) saturate(1.24);
+    -webkit-backdrop-filter: blur(30px) saturate(1.24);
+  }
+
+  html[data-glass='true'] .field {
+    border-color: var(--color-field-border);
+    background-color: color-mix(in srgb, var(--color-field) 76%, transparent);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-field) 94%, white 6%), 0 4px 14px -10px color-mix(in srgb, var(--color-ink) 22%, transparent);
+    backdrop-filter: blur(16px) saturate(1.18);
+    -webkit-backdrop-filter: blur(16px) saturate(1.18);
+  }
+
+  html[data-glass='true'] .field:focus,
+  html[data-glass='true'] .field:focus-visible {
+    background-color: color-mix(in srgb, var(--color-field) 92%, transparent);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-field) 96%, white 4%), 0 0 0 3px color-mix(in srgb, var(--color-accent) 20%, transparent), 0 8px 22px -12px color-mix(in srgb, var(--color-ink) 26%, transparent);
+  }
+
+  html[data-glass='true'] .press:not(:disabled) {
+    transition: transform 0.2s var(--ease-out-soft), box-shadow 0.2s var(--ease-out-soft), filter 0.2s var(--ease-out-soft);
+  }
+
+  @media (hover: hover) {
+    html[data-glass='true'] .press:not(:disabled):hover {
+      box-shadow: 0 10px 25px -16px color-mix(in srgb, var(--color-ink) 30%, transparent), inset 0 1px 0 color-mix(in srgb, var(--color-surface) 90%, white 10%);
+    }
   }
 
   /* A 1px gradient edge that reads as a light source on the card. */

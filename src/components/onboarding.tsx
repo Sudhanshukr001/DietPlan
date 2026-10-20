@@ -220,7 +220,7 @@ export function Onboarding({
   };
 
   return (
-    <div className="mx-auto w-full max-w-xl px-4 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] pt-[max(1.5rem,env(safe-area-inset-top,0px))]">
+    <div className="mx-auto w-full max-w-xl px-4 pb-[calc(10rem+env(safe-area-inset-bottom,0px))] pt-[max(1.5rem,env(safe-area-inset-top,0px))]">
       <header className="mb-5">
         <div className="flex items-center gap-2.5">
           <BrandMark size={30} />
@@ -532,9 +532,9 @@ export function Onboarding({
         ) : null}
       </div>
 
-      <footer className="glass fixed inset-x-0 bottom-0 z-20 mx-auto flex w-full max-w-xl flex-wrap items-center gap-3 border-t border-line px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 shadow-[0_-8px_24px_-12px_rgb(0_0_0/0.18)]">
+      <footer className="glass fixed inset-x-0 bottom-0 z-20 mx-auto grid w-full max-w-xl grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-t border-line px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 shadow-[0_-8px_24px_-12px_rgb(0_0_0/0.18)]">
         {stepProblem ? (
-          <p role="alert" className="w-full text-xs font-medium leading-relaxed text-alert">
+          <p role="alert" className="col-span-2 text-xs font-medium leading-relaxed text-alert">
             {stepProblem}
           </p>
         ) : null}
@@ -545,7 +545,7 @@ export function Onboarding({
           </Button>
         ) : null}
         {step < STEPS.length - 1 ? (
-          <Button size="lg" onClick={() => setStep(step + 1)} disabled={stepProblem !== ''} fullWidth>
+          <Button size="lg" onClick={() => setStep(step + 1)} disabled={stepProblem !== ''} fullWidth={step === 0} className={step === 0 ? 'col-span-2' : ''}>
             Continue
             <ArrowRight size={17} aria-hidden />
           </Button>

@@ -1,7 +1,7 @@
 'use client';
 
 import type { AppStore } from '@/lib/app/store';
-import { Button, Card, Field, SectionTitle, Stat, inputClass, selectClass } from './ui';
+import { Button, Card, Chip, Field, SectionTitle, Stat, inputClass, selectClass } from './ui';
 import { useMemo, useState } from 'react';
 import {
   AGE_MAX,
@@ -16,8 +16,9 @@ import {
   parseNumericText,
 } from '@/lib/domain/units';
 import { ACTIVITY_LABELS, GOAL_LABELS } from '@/lib/domain/nutrition';
-import { DIET_LABELS } from '@/lib/domain/diet';
+import { ALLERGY_OPTIONS, DIET_LABELS } from '@/lib/domain/diet';
 import { REGIONS } from '@/lib/domain/seasonal';
+import { Monitor, Moon, Sparkles, Sun } from 'lucide-react';
 import type { ActivityLevel, DietType, FitnessGoal, Profile, Sex } from '@/lib/domain/types/index';
 
 interface YouProps {
@@ -57,9 +58,9 @@ export function You({ store }: YouProps): React.ReactNode {
     const nextHeight = parseNumericText(heightCm);
     const nextWeight = parseNumericText(weightKg, 1);
     store.updateProfile({
-      name: name.trim() || p.name,
-      city: city.trim() || p.city,
-      state: stateName.trim() || p.state,
+      name: name.trim(),
+      city: city.trim(),
+      state: stateName.trim(),
       ...(nextExercise !== null
         ? { exerciseMinutesPerDay: clampNumber(nextExercise, 0, 180) }
         : {}),
@@ -74,12 +75,66 @@ export function You({ store }: YouProps): React.ReactNode {
     }
   };
 
+  const toggleAllergy = (keys: readonly import('@/lib/domain/types/index').FoodKey[]): void => {
+    const hasAll = keys.every((key) => d.allergies.includes(key));
+    const next = hasAll ? d.allergies.filter((key) => !keys.includes(key)) : [...d.allergies, ...keys];
+    store.updateDiet({ allergies: [...new Set(next)] });
+  };
+
   return (
     <div className="mx-auto w-full max-w-2xl space-y-5 px-4 pb-[calc(4rem+env(safe-area-inset-bottom,0px))] pt-5">
       <header className="space-y-1">
         <h1 className="text-2xl font-semibold tracking-tight text-ink">You</h1>
         <p className="text-sm text-ink-3">Tweak your preferences. The plan reflows immediately.</p>
       </header>
+
+      <Card>
+        <SectionTitle title="Appearance" hint="Choose how your daily planner looks." />
+        <div className="mt-4 grid grid-cols-3 gap-2">
+          {([
+            { id: 'light', label: 'Light', Icon: Sun },
+            { id: 'dark', label: 'Dark', Icon: Moon },
+            { id: 'system', label: 'System', Icon: Monitor },
+          ] as const).map(({ id, label, Icon }) => {
+            const selected = s.theme === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => store.updateSettings({ theme: id })}
+                className={`press focus-ring flex min-h-20 flex-col items-center justify-center gap-2 rounded-xl border px-2 py-3 text-xs font-semibold transition-colors ${selected ? 'border-accent bg-accent-soft text-accent shadow-subtle' : 'border-line-strong bg-surface-2 text-ink-2 hover:bg-surface-3'}`}
+              >
+                <Icon size={19} aria-hidden />
+                {label}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={s.liquidGlass}
+          onClick={() => store.updateSettings({ liquidGlass: !s.liquidGlass })}
+          className={`press focus-ring mt-4 flex w-full items-center gap-3 rounded-xl border p-3.5 text-left transition-colors ${s.liquidGlass ? 'border-accent/70 bg-accent-soft/80' : 'border-line-strong bg-surface-2 hover:bg-surface-3'}`}
+        >
+          <span className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${s.liquidGlass ? 'bg-accent text-[var(--color-accent-ink)]' : 'bg-surface-3 text-ink-2'}`}>
+            <Sparkles size={19} aria-hidden />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-ink">Liquid Glass</span>
+            <span className="mt-0.5 block text-xs leading-relaxed text-ink-3">
+              Translucent surfaces, soft blur and reflective highlights over your selected mode.
+            </span>
+          </span>
+          <span
+            aria-hidden
+            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${s.liquidGlass ? 'bg-accent' : 'bg-line-strong'}`}
+          >
+            <span className={`absolute top-0.5 size-5 rounded-full bg-white shadow-subtle transition-transform ${s.liquidGlass ? 'translate-x-[1.375rem]' : 'translate-x-0.5'}`} />
+          </span>
+        </button>
+      </Card>
 
       <Card>
         <SectionTitle title="Quick profile" hint="Saved when you tap Save changes." />
@@ -230,6 +285,19 @@ export function You({ store }: YouProps): React.ReactNode {
             </select>
           </Field>
         </div>
+        <Field label="Allergies to avoid" hint="These foods are excluded from suggestions immediately.">
+          <div className="flex flex-wrap gap-2">
+            {ALLERGY_OPTIONS.map((option) => (
+              <Chip
+                key={option.label}
+                selected={option.keys.every((key) => d.allergies.includes(key))}
+                onClick={() => toggleAllergy(option.keys)}
+              >
+                {option.label}
+              </Chip>
+            ))}
+          </div>
+        </Field>
       </Card>
 
       <Card>

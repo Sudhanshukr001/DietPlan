@@ -131,7 +131,14 @@ export function migrate(raw: unknown): PersistedShape {
   const settings = isRecord(raw.settings)
     ? {
         ...fallback.settings,
-        theme: pickEnum(raw.settings.theme, ['light', 'dark', 'system'], fallback.settings.theme),
+        // Older builds stored Liquid Glass as a standalone theme. Keep that
+        // choice as an enabled effect while moving its base appearance to light.
+        theme: pickEnum(
+          raw.settings.theme,
+          ['light', 'dark', 'system'],
+          raw.settings.theme === 'liquid-glass' ? 'light' : fallback.settings.theme,
+        ),
+        liquidGlass: toBool(raw.settings.liquidGlass, raw.settings.theme === 'liquid-glass'),
         reduceMotion: toBool(raw.settings.reduceMotion, fallback.settings.reduceMotion),
         textScale: pickNumber(raw.settings.textScale, [1, 1.15, 1.3], fallback.settings.textScale),
         notifications: isRecord(raw.settings.notifications)

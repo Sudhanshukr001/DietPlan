@@ -37,6 +37,8 @@ import { formatCountdown, formatDuration, formatMinute, humanDate, shortDate } f
 import { DISCLAIMER_SHORT } from '@/lib/domain/safety';
 import { SLEEP_DISCLAIMER } from '@/lib/domain/sleep';
 import { skipOptionsFor } from '@/lib/domain/meals';
+import { DIET_LABELS } from '@/lib/domain/diet';
+import { GOAL_LABELS } from '@/lib/domain/nutrition';
 import type { Meal, MealSlot, SkipReason, TimelineEvent } from '@/lib/domain/types/index';
 import { Badge, Button, Card, EmptyState, Eyebrow, Meter, Pill, Ring, SectionTitle, Stat } from './ui';
 import { BrandMark } from './brand';
@@ -513,6 +515,20 @@ export function Today(): ReactNode {
             </div>
             <Pill tone={budgetTone}>{budget.tone === 'over' ? 'Over budget' : 'Within budget'}</Pill>
           </div>
+          <Card tone="accent" className="mt-3 p-3.5">
+            <div className="flex items-start gap-2.5">
+              <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+                <Sparkles size={15} aria-hidden />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-ink">Planned around your profile</p>
+                <p className="mt-1 text-xs leading-relaxed text-ink-2">
+                  {DIET_LABELS[state.diet.dietType]} · {GOAL_LABELS[store.profile?.goal ?? 'build-healthy-lifestyle']} · ₹{state.settings.dailyBudget}/day
+                  {' '}· {Math.round(day.targets.protein.value)} g protein target
+                </p>
+              </div>
+            </div>
+          </Card>
           <ul className="stagger mt-3 grid gap-3">
             {plan.meals.map((meal) => {
               const event = snapshot.schedule.events.find((e) => e.mealId === meal.id) ?? null;

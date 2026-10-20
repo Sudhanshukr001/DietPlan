@@ -7,7 +7,7 @@ import { Today } from './today';
 import { Week } from './week';
 import { You } from './you';
 import { BottomNav, type TabId } from './nav/bottom-nav';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 /**
  * Decides between onboarding and today. Nothing is rendered until the store has
@@ -17,6 +17,16 @@ import { useState } from 'react';
 export function AppShell(): React.ReactNode {
   const store: AppStore = useAppStore();
   const [tab, setTab] = useState<TabId>('today');
+  useEffect(() => {
+    // Onboarding should always start in the dependable light appearance even
+    // when the device or a stale saved setting requests dark mode.
+    document.documentElement.dataset.theme = store.profile ? store.state.settings.theme : 'light';
+    if (store.profile && store.state.settings.liquidGlass) {
+      document.documentElement.dataset.glass = 'true';
+    } else {
+      delete document.documentElement.dataset.glass;
+    }
+  }, [store.profile, store.state.settings.theme, store.state.settings.liquidGlass]);
 
   if (!store.ready) {
     return (
