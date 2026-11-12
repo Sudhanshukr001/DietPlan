@@ -4,7 +4,7 @@ import { Check } from 'lucide-react';
 
 /** Small presentational primitives shared by onboarding and today. */
 
-type CardTone = 'plain' | 'accent' | 'warm' | 'calm' | 'alert';
+type CardTone = 'plain' | 'accent' | 'warm' | 'calm' | 'alert' | 'plum';
 
 const CARD_TONES: Record<CardTone, string> = {
   plain: '',
@@ -12,6 +12,7 @@ const CARD_TONES: Record<CardTone, string> = {
   warm: 'border-warm-line bg-warm-soft',
   calm: 'border-calm-line bg-calm-soft',
   alert: 'border-alert-line bg-alert-soft',
+  plum: 'border-plum-line bg-plum-soft',
 };
 
 export function Card({

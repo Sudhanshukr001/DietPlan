@@ -174,10 +174,7 @@ function MealCard({
   const [open, setOpen] = useState(false);
   const SlotIcon = SLOT_ICON[meal.slot];
   return (
-    <Card
-      as="li"
-      className={`overflow-hidden ${done ? 'bg-surface-2/70' : ''}`}
-    >
+    <Card tone={SLOT_TONE[meal.slot] as 'accent' | 'warm' | 'plum' | 'calm'} className="overflow-hidden">
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 gap-3">
           <Badge tone={SLOT_TONE[meal.slot]} size="md">
@@ -358,13 +355,13 @@ export function Today(): ReactNode {
         <div className="flex items-center gap-3">
           <BrandMark size={34} />
           <div>
-            <Eyebrow>{humanDate(today)}</Eyebrow>
+            <SectionTitle title={humanDate(today)} />
             <h1 className="mt-0.5 text-xl font-semibold tracking-tight text-balance text-ink sm:text-2xl">
               {store.profile?.name ? `${store.profile.name}, here is today` : 'Here is today'}
             </h1>
           </div>
         </div>
-        <Button variant="ghost" size="sm" onClick={() => setResetting(true)} aria-label="Settings and reset">
+        <Button variant="ghost" size="sm" onClick={() => setResetting(true)} aria-label="Reset day">
           <RotateCcw size={15} aria-hidden />
           <span className="sr-only sm:not-sr-only">Reset</span>
         </Button>
