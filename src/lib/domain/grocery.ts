@@ -21,10 +21,11 @@ import type {
   WeeklyGroceryGroup,
   WeeklyGroceryList,
 } from './types/index';
-import { getFood } from './data/foods';
+import { getFood, rawGrams } from './data/foods';
 import { costOfPortion, formatCost, pricePerKg, totalCost } from './budget';
 import { regionMultiplier, isInSeason } from './seasonal';
 import { estimate, estimate as mkEstimate } from './nutrition';
+import { ATTA_PER_ROTI_GRAM, priceOverride } from './meals';
 
 export const GROCERY_CATEGORY_LABELS: Record<GroceryCategory, string> = {
   protein: 'Protein',
@@ -101,7 +102,6 @@ export function buildDailyGrocery(input: DailyGroceryInput): readonly GroceryIte
   const totals = new Map<FoodKey, { grams: number; meals: Set<MealSlot> }>();
   for (const meal of input.meals) {
     for (const ing of meal.ingredients) {
-      if (ing.optional) continue;
       const existing = totals.get(ing.foodKey);
       if (existing) {
         existing.grams += ing.portion.grams;
@@ -119,19 +119,18 @@ export function buildDailyGrocery(input: DailyGroceryInput): readonly GroceryIte
 
     const owned = input.pantry.includes(key);
     const category = CATEGORY_OF[food.category];
-    const purchaseUnits = unitsToBuy(agg.grams, food);
+    const raw = shopGrams(key, agg.grams);
+    const purchaseUnits = unitsToBuy(raw, food);
     const buyGrams = purchaseUnits * food.price.unitGrams;
-
-    const override = input.overrides[key];
-    const cost = costOfPortion(key, Math.min(agg.grams, buyGrams), { multiplier, override });
+    const cost = costOfPortion(key, agg.grams, { multiplier, override: priceOverride(key, input.overrides) });
 
     items.push({
       id: `${input.date}:g:${key}`,
       foodKey: key,
-      name: food.name,
+      name: shopName(food),
       emoji: food.emoji,
       category,
-      quantity: portionFor(agg.grams),
+      quantity: shopPortion(food, raw),
       buyQuantity: portionFor(buyGrams),
       buyUnitLabel: buyLabel(purchaseUnits, food),
       unitCost: food.price,
@@ -147,6 +146,34 @@ export function buildDailyGrocery(input: DailyGroceryInput): readonly GroceryIte
   }
 
   return sortGrocery(items);
+}
+
+/** What the shop weighs out: dry dal and rice, atta instead of finished rotis. */
+function shopGrams(key: FoodKey, grams: number): number {
+  return key === 'roti' ? grams * ATTA_PER_ROTI_GRAM : rawGrams(key, grams);
+}
+
+function shopName(food: Food): string {
+  if (food.key === 'roti') return 'Atta (for rotis)';
+  if (food.key === 'idli') return 'Idli batter';
+  return food.name;
+}
+
+/** An amount someone can ask for at a counter: "2 eggs", "250 ml", "1.2 kg". */
+function shopPortion(food: Food, grams: number): Portion {
+  const base = portionFor(grams);
+  if (food.key === 'egg') {
+    const eggs = Math.ceil(grams / 50);
+    return { ...base, label: `${eggs} ${eggs === 1 ? 'egg' : 'eggs'}` };
+  }
+  const liquid = food.price.unit === 'litre';
+  // Small amounts to the nearest 5, larger ones to the nearest 10.
+  const rounded = grams < 100 ? Math.ceil(grams / 5) * 5 : Math.ceil(grams / 10) * 10;
+  const label =
+    rounded >= 1000
+      ? `${Math.round(rounded / 100) / 10} ${liquid ? 'litre' : 'kg'}`
+      : `${rounded} ${liquid ? 'ml' : 'g'}`;
+  return { ...base, label };
 }
 
 function unitsToBuy(gramsNeeded: number, food: Food): number {
@@ -239,7 +266,6 @@ export function buildWeeklyGrocery(input: WeeklyGroceryInput): WeeklyGroceryList
   for (const meals of input.mealsByDay) {
     for (const meal of meals) {
       for (const ing of meal.ingredients) {
-        if (ing.optional) continue;
         const e = totals.get(ing.foodKey);
         if (e) {
           e.grams += ing.portion.grams;
@@ -260,30 +286,26 @@ export function buildWeeklyGrocery(input: WeeklyGroceryInput): WeeklyGroceryList
     const category = CATEGORY_OF[food.category];
     const owned = input.pantry.includes(key);
 
-    // Cap perishables at their realistic shelf life — the anti-waste rule.
+    // Produce for a whole week would wilt, so the list shows the first trip and what
+    // is left for the second. The cost still covers the full week.
     const shelf = SHELF_DAYS[category] ?? 7;
-    const cappedGrams =
-      category === 'vegetable' || category === 'fruit'
-        ? Math.min(agg.grams, shelf * days * 0.5)
-        : agg.grams;
-    if (cappedGrams < agg.grams * 0.9) {
-      wasteNotes.push(
-        `Cap your ${food.name.toLowerCase()} at about ${Math.round(cappedGrams / 1000)} kg for the week — buying more would spoil before you finish it.`,
-      );
-    }
+    const raw = shopGrams(key, agg.grams);
+    const perishable = category === 'vegetable' || category === 'fruit';
+    const firstTrip = perishable && days > shelf ? (raw * shelf) / days : raw;
+    const later = raw - firstTrip;
 
-    const units = unitsToBuy(cappedGrams, food);
+    const units = unitsToBuy(raw, food);
     const buyGrams = units * food.price.unitGrams;
-    const override = input.overrides[key];
-    const cost = costOfPortion(key, Math.min(cappedGrams, buyGrams), { multiplier, override });
+    const cost = costOfPortion(key, agg.grams, { multiplier, override: priceOverride(key, input.overrides) });
 
     items.push({
       id: `week:${key}`,
       foodKey: key,
-      name: food.name,
+      name: shopName(food),
       emoji: food.emoji,
       category,
-      quantity: portionFor(agg.grams),
+      quantity: shopPortion(food, firstTrip),
+      ...(later >= 50 ? { laterLabel: shopPortion(food, later).label } : {}),
       buyQuantity: portionFor(buyGrams),
       buyUnitLabel: buyLabel(units, food),
       unitCost: food.price,
@@ -292,7 +314,7 @@ export function buildWeeklyGrocery(input: WeeklyGroceryInput): WeeklyGroceryList
       owned,
       purchaseRequired: !owned,
       storage: STORAGE[category],
-      expectedDaysOfUse: Math.max(1, Math.round((cappedGrams / Math.max(1, agg.grams)) * days)),
+      expectedDaysOfUse: perishable ? Math.min(shelf, days) : days,
       seasonalNote: seasonalNoteFor(food, input.season, multiplier),
       budgetPriority: priorityFor(category, food, multiplier),
     });
@@ -328,6 +350,33 @@ export function buildWeeklyGrocery(input: WeeklyGroceryInput): WeeklyGroceryList
     withinBudget: perDay <= input.dailyBudget * 1.1,
     wasteReductionNotes: wasteNotes,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Pantry freshness
+// ---------------------------------------------------------------------------
+
+/** Days before a "have it at home" tick stops counting. Dry goods last a month. */
+function pantryDays(food: Food): number {
+  const category = CATEGORY_OF[food.category];
+  const dryPulse = category === 'protein' && food.isRawIngredient && food.category === 'protein';
+  return dryPulse ? SHELF_DAYS.staple : SHELF_DAYS[category];
+}
+
+/**
+ * Pantry items still worth counting on. Ticking off spinach once used to hide it
+ * from the shopping list forever.
+ */
+export function freshPantry(
+  pantry: Readonly<Record<string, { readonly updatedAt: string }>>,
+  nowMs: number,
+): readonly FoodKey[] {
+  return (Object.keys(pantry) as FoodKey[]).filter((key) => {
+    const food = getFood(key);
+    if (!food) return false;
+    const added = Date.parse(pantry[key]?.updatedAt ?? '');
+    return Number.isNaN(added) || nowMs - added < pantryDays(food) * 86_400_000;
+  });
 }
 
 // ---------------------------------------------------------------------------

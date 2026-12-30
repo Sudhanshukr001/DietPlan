@@ -5,68 +5,38 @@
  *
  * Reads everything from the `DayResult` the pipeline produced — this file makes no
  * calculations of its own. If a number appears here, it came from the domain.
+ *
+ * Order follows how the day is used: what is next, what to eat, what to buy, and
+ * only then water, movement and sleep.
  */
 
 import { useState, type ReactNode } from 'react';
 import {
   Activity,
-  Apple,
   BadgeIndianRupee,
-  ChevronDown,
+  Check,
   Clock,
-  Cookie,
   Droplets,
-  Flame,
   Leaf,
   Moon,
-  MoonStar,
-  RotateCcw,
   ShieldCheck,
-  ShoppingBasket,
-  Sparkles,
-  Sunrise,
   Timer,
   TrendingUp,
-  Utensils,
-  type LucideIcon,
 } from 'lucide-react';
 import { QUICK_ADD_ML, useAppStore } from '@/lib/app/store';
-import { formatCost, totalCost } from '@/lib/domain/budget';
-import { budgetLine } from '@/lib/domain/grocery';
-import { formatCountdown, formatDuration, formatMinute, humanDate, shortDate } from '@/lib/domain/time';
+import { formatCost } from '@/lib/domain/budget';
+import { groceryTotal } from '@/lib/domain/grocery';
+import { getFood } from '@/lib/domain/data/foods';
+import { formatCountdown, formatDuration, formatMinute, humanDate } from '@/lib/domain/time';
 import { DISCLAIMER_SHORT } from '@/lib/domain/safety';
 import { SLEEP_DISCLAIMER } from '@/lib/domain/sleep';
 import { skipOptionsFor } from '@/lib/domain/meals';
-import { DIET_LABELS } from '@/lib/domain/diet';
-import { GOAL_LABELS } from '@/lib/domain/nutrition';
-import type { Meal, MealSlot, SkipReason, TimelineEvent } from '@/lib/domain/types/index';
-import { Badge, Button, Card, EmptyState, Eyebrow, Meter, Pill, Ring, SectionTitle, Stat } from './ui';
+import type { GroceryItem, MealIngredient, MealSlot, SkipReason, TimelineEvent } from '@/lib/domain/types/index';
+import { Badge, Button, Card, EmptyState, Meter, Notice, Pill, SectionTitle } from './ui';
 import { BrandMark } from './brand';
+import { IngredientSheet, MealCard, SLOT_LABEL } from './meal-card';
+import { PlanSummary } from './plan-summary';
 import { Sheet } from './sheet';
-
-const SLOT_LABEL: Record<MealSlot, string> = {
-  breakfast: 'Breakfast',
-  fruit: 'Fruit',
-  lunch: 'Lunch',
-  snack: 'Snack',
-  dinner: 'Dinner',
-};
-
-const SLOT_TONE: Record<MealSlot, 'accent' | 'warm' | 'calm' | 'plum'> = {
-  breakfast: 'warm',
-  fruit: 'plum',
-  lunch: 'accent',
-  snack: 'calm',
-  dinner: 'plum',
-};
-
-const SLOT_ICON: Record<MealSlot, LucideIcon> = {
-  breakfast: Sunrise,
-  fruit: Apple,
-  lunch: Utensils,
-  snack: Cookie,
-  dinner: MoonStar,
-};
 
 /** Reasons offered when someone skips a meal. Plain words, no judgement. */
 const SKIP_REASONS: readonly { readonly value: SkipReason; readonly label: string }[] = [
@@ -103,7 +73,7 @@ function NowCard({
   }
   const live = tone === 'live';
   return (
-    <Card className="edge-light overflow-hidden border-0 p-0 shadow-[var(--shadow-float)]">
+    <Card className="overflow-hidden !p-0">
       <div className="wash-accent relative px-5 pt-5 pb-4">
         <div className="flex flex-wrap items-center gap-2">
           <span
@@ -158,141 +128,52 @@ function NowCard({
   );
 }
 
-function MealCard({
-  meal,
-  event,
-  done,
-  onComplete,
-  onSkip,
+/** One tickable line of a shopping list. */
+export function GroceryRow({
+  item,
+  onToggle,
 }: {
-  readonly meal: Meal;
-  readonly event: TimelineEvent | null;
-  readonly done: boolean;
-  readonly onComplete: () => void;
-  readonly onSkip: () => void;
+  readonly item: GroceryItem;
+  readonly onToggle: () => void;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
-  const SlotIcon = SLOT_ICON[meal.slot];
   return (
-    <Card tone={SLOT_TONE[meal.slot] as 'accent' | 'warm' | 'plum' | 'calm'} className="overflow-hidden">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 gap-3">
-          <Badge tone={SLOT_TONE[meal.slot]} size="md">
-            <SlotIcon size={18} strokeWidth={2} />
-          </Badge>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Eyebrow>{SLOT_LABEL[meal.slot]}</Eyebrow>
-              <span aria-hidden className="text-ink-4">
-                ·
-              </span>
-              <span className="nums inline-flex items-center gap-1 text-[0.6875rem] font-medium text-ink-3">
-                <Clock size={11} aria-hidden />
-                {formatMinute(meal.startMinute)}
-              </span>
-              {done ? <Pill tone="accent">Done</Pill> : null}
-            </div>
-            <h3 className="mt-1 text-[0.9375rem] font-semibold leading-snug text-ink">{meal.title}</h3>
-            <p className="mt-0.5 text-[0.8125rem] leading-relaxed text-ink-2">{meal.subtitle}</p>
-          </div>
-        </div>
-        <div className="shrink-0 text-right">
-          <p className="nums inline-flex items-center gap-0.5 text-sm font-semibold text-ink">
-            <BadgeIndianRupee size={13} aria-hidden />
-            {formatCost(meal.cost).replace(/₹/g, '')}
-          </p>
-          <p className="nums mt-0.5 text-[0.6875rem] text-ink-3">{Math.round(meal.nutrition.calories)} kcal</p>
-        </div>
-      </div>
-
-      <ul className="mt-4 grid gap-2 rounded-md bg-surface-2/70 p-3">
-        {meal.ingredients.map((item) => (
-          <li key={item.foodKey} className="flex items-baseline justify-between gap-3 text-[0.8125rem]">
-            <span className="text-ink">
-              <span aria-hidden>{item.emoji} </span>
-              {item.name}
-              {item.allergenNote ? <span className="ml-1 text-xs text-warm">{item.allergenNote}</span> : null}
-            </span>
-            <span className="nums shrink-0 text-xs text-ink-3">{item.portion.label}</span>
-          </li>
-        ))}
-      </ul>
-
-      <p className="mt-3 flex items-start gap-2 text-xs leading-relaxed text-ink-3">
-        <Sparkles size={13} className="mt-0.5 shrink-0 text-ink-4" aria-hidden />
-        {meal.whyItMatters}
-      </p>
-      {meal.foodSafetyNote ? (
-        <p className="mt-2 flex items-start gap-2 rounded-md bg-warm-soft px-3 py-2 text-xs leading-relaxed text-ink">
-          <ShieldCheck size={13} className="mt-0.5 shrink-0 text-warm" aria-hidden />
-          {meal.foodSafetyNote}
-        </p>
-      ) : null}
-
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Button onClick={onComplete} variant={done ? 'secondary' : 'primary'} size="sm">
-          {done ? 'Undo done' : 'Mark done'}
-        </Button>
-        <Button variant="ghost" size="sm" onClick={onSkip} disabled={done}>
-          Skip
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => setOpen(!open)}
-          aria-expanded={open}
-          className="ml-auto"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <Timer size={14} aria-hidden />
-            {open ? 'Less' : `How (${formatDuration(meal.prepMinutes)})`}
-            <ChevronDown
-              size={14}
-              aria-hidden
-              className={`transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
-            />
-          </span>
-        </Button>
-      </div>
-
-      <div className="expand" data-open={open}>
-        <div>
-          <div className="mt-4 rounded-md border border-line bg-surface-2/60 p-4">
-            <Eyebrow>How to make it</Eyebrow>
-            <ol className="mt-2 grid gap-2">
-              {meal.prepSteps.map((step, index) => (
-                <li key={step} className="flex gap-3 text-[0.8125rem] leading-relaxed text-ink">
-                  <span className="nums flex size-5 shrink-0 items-center justify-center rounded-full bg-surface text-[0.6875rem] font-semibold text-ink-2">
-                    {index + 1}
-                  </span>
-                  {step}
-                </li>
-              ))}
-            </ol>
-            {meal.alternatives.length > 0 ? (
-              <div className="mt-3 border-t border-line pt-3">
-                <p className="text-xs font-semibold text-ink">If you cannot get this</p>
-                <ul className="mt-1.5 grid gap-1.5">
-                  {meal.alternatives.map((alt) => (
-                    <li key={alt.label} className="text-xs leading-relaxed text-ink-2">
-                      <span className="font-semibold text-ink">{alt.label}:</span> {alt.note}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </div>
-      {event ? <p className="mt-3 text-xs leading-relaxed text-ink-4">{event.why}</p> : null}
-    </Card>
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={item.owned}
+      className="focus-ring flex min-h-12 w-full items-center gap-3 py-2 text-left"
+    >
+      <span
+        aria-hidden
+        className={`flex size-5 shrink-0 items-center justify-center rounded-md border ${
+          item.owned ? 'border-accent bg-accent text-[var(--color-accent-ink)]' : 'border-field-border bg-surface'
+        }`}
+      >
+        {item.owned ? <Check size={13} strokeWidth={3} /> : null}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={`block text-[0.8125rem] font-medium ${item.owned ? 'text-ink-3' : 'text-ink'}`}>
+          <span aria-hidden>{item.emoji} </span>
+          {item.name}
+        </span>
+        {item.laterLabel && !item.owned ? (
+          <span className="nums block text-xs text-ink-3">+ {item.laterLabel} later in the week</span>
+        ) : null}
+      </span>
+      <span className="nums shrink-0 text-right text-xs text-ink-2">{item.quantity.label}</span>
+      {item.owned ? null : (
+        <span className="nums w-10 shrink-0 text-right text-[0.8125rem] font-semibold text-ink">
+          ₹{Math.max(1, Math.round(item.estimatedCost.value))}
+        </span>
+      )}
+    </button>
   );
 }
 
 export function Today(): ReactNode {
   const store = useAppStore();
   const [skipping, setSkipping] = useState<string | null>(null);
-  const [resetting, setResetting] = useState(false);
+  const [picked, setPicked] = useState<MealIngredient | null>(null);
   const { day, today, nowMinute, state } = store;
 
   if (!day) {
@@ -311,17 +192,17 @@ export function Today(): ReactNode {
   // The same capped figure the meter uses, so the header and the bar can never
   // disagree about how much has been drunk.
   const hydration = day.consumedMl;
-  const groceryToBuy = snapshot.grocery.filter((item) => item.purchaseRequired && !item.owned);
-  const groceryCost = totalCost(groceryToBuy.map((item) => item.estimatedCost));
-  const budget = budgetLine(Math.round(plan.totalCost.value), state.settings.dailyBudget);
-  const budgetTone = budget.tone === 'over' ? 'alert' : budget.tone === 'under' ? 'accent' : 'warm';
+  const toBuy = snapshot.grocery.filter((item) => !item.owned);
+  const atHome = snapshot.grocery.filter((item) => item.owned);
+  const showNumbers = !advisory.suppressCalorieTargets;
+  const excludedToday = state.dayPreferences[today]?.excluded ?? [];
   const skipOptions = skipping
     ? skipOptionsFor(skipping as MealSlot, {
         profile: store.profile!,
         diet: state.diet,
         date: today,
         season: day.season,
-        pantry: Object.keys(state.pantry) as never,
+        pantry: store.pantryKeys,
         dailyBudget: state.settings.dailyBudget,
         priceOverrides: state.localPriceOverrides,
         targets: { calories: day.targets.calories.value, protein: day.targets.protein.value },
@@ -335,6 +216,7 @@ export function Today(): ReactNode {
   const skippingEventId =
     skippingEvent?.id ?? (skippingMeal ? `${today}:meal:${skippingMeal.id}` : null);
 
+  const skippedIds = new Set(state.skips.filter((s) => s.date === today).map((s) => s.eventId));
   const doneIds = new Set(
     Object.entries(state.completedEvents)
       .filter(([, d]) => d === today)
@@ -350,35 +232,29 @@ export function Today(): ReactNode {
   const allDone = totalCount > 0 && doneCount >= totalCount;
 
   return (
-    <div className="mx-auto w-full max-w-2xl px-4 pb-24 pt-4">
-      <header className="mb-5 flex items-start justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <BrandMark size={34} />
-          <div>
-            <SectionTitle title={humanDate(today)} />
-            <h1 className="mt-0.5 text-xl font-semibold tracking-tight text-balance text-ink sm:text-2xl">
-              {store.profile?.name ? `${store.profile.name}, here is today` : 'Here is today'}
-            </h1>
-          </div>
+    <div className="mx-auto w-full max-w-2xl px-4 pb-28 pt-5">
+      <header className="mb-5 flex items-center gap-3">
+        <BrandMark size={36} />
+        <div className="min-w-0">
+          <p className="text-[0.8125rem] text-ink-3">{humanDate(today)}</p>
+          <h1 className="text-xl font-semibold tracking-tight text-balance text-ink sm:text-2xl">
+            {store.profile?.name ? `${store.profile.name}, here is today` : 'Here is today'}
+          </h1>
         </div>
-        <Button variant="ghost" size="sm" onClick={() => setResetting(true)} aria-label="Reset day">
-          <RotateCcw size={15} aria-hidden />
-          <span className="sr-only sm:not-sr-only">Reset</span>
-        </Button>
       </header>
 
       {!store.canPersist ? (
-        <Card tone="warm" className="mb-4">
-          <p className="text-sm leading-relaxed text-ink">
-            This browser is blocking local storage, so today&rsquo;s plan will disappear when you close the tab.
-            Private browsing is the usual cause.
-          </p>
-        </Card>
+        <div className="mb-4">
+          <Notice>
+            This browser is blocking local storage, so today&rsquo;s plan will disappear when you close the tab. Private
+            browsing is the usual cause.
+          </Notice>
+        </div>
       ) : null}
 
       {advisory.active ? (
         <Card tone="calm" className="mb-4">
-          <SectionTitle title="We have softened some numbers" icon={<ShieldCheck size={16} className="text-calm" />} />
+          <SectionTitle title="Please check these with your doctor" icon={<ShieldCheck size={16} className="text-calm" />} />
           <ul className="mt-2.5 grid gap-2">
             {advisory.copy.map((line) => (
               <li key={line.condition} className="text-[0.8125rem] leading-relaxed text-ink">
@@ -398,60 +274,95 @@ export function Today(): ReactNode {
           }
         />
 
-        <section aria-labelledby="today-progress" className="stagger">
-          <h2 id="today-progress" className="sr-only">
-            Where you are
+        <section aria-labelledby="today-meals">
+          <h2 id="today-meals" className="mb-3 text-lg font-semibold tracking-tight text-ink">
+            Your food for today
           </h2>
-          <Card>
-            <div className="flex flex-col items-center gap-5 sm:flex-row sm:items-center sm:gap-6">
-              <Ring
-                value={progress.overall}
-                label="Where you are"
-                caption="Meals, water, movement and sleep"
-              />
-              <div className="w-full min-w-0 flex-1">
-                <SectionTitle
-                  title="Where you are"
-                  hint={progress.disclaimer}
-                  action={
-                    allDone ? (
-                      <Pill tone="accent">All done</Pill>
-                    ) : (
-                      <Pill tone="neutral">{Math.round(progress.overall * 100)}%</Pill>
-                    )
-                  }
-                />
-                <div className="mt-4 grid gap-4">
-                  <Meter
-                    value={progress.nutrition.value}
-                    label="Meals"
-                    detail={progress.nutrition.detail}
-                    suffix={`${progress.mealsDone}/${progress.mealsTotal}`}
-                  />
-                  <Meter
-                    value={progress.hydration.value}
-                    label="Water"
-                    detail={progress.hydration.detail}
-                    tone="calm"
-                  />
-                  <Meter
-                    value={progress.exercise.value}
-                    label="Movement"
-                    detail={progress.exercise.detail}
-                    tone="warm"
-                  />
-                  <Meter
-                    value={progress.sleep.value}
-                    label="Sleep routine"
-                    detail={progress.sleep.detail}
-                    tone="calm"
-                  />
-                </div>
-              </div>
+          <PlanSummary
+            day={day}
+            profile={store.profile!}
+            diet={state.diet}
+            dailyBudget={state.settings.dailyBudget}
+            onSetBudget={(dailyBudget) => store.updateSettings({ dailyBudget })}
+          />
+          {excludedToday.length > 0 ? (
+            <div className="mt-3">
+              <Notice
+                tone="accent"
+                action={
+                  <Button size="sm" variant="secondary" onClick={() => store.clearExclusions(today)}>
+                    Undo swaps
+                  </Button>
+                }
+              >
+                Planned without {excludedToday.map((key) => getFood(key)?.name ?? key).join(', ')} today.
+              </Notice>
             </div>
-            <p className="nums mt-4 border-t border-line pt-3 text-xs text-ink-3">
-              {doneCount} of {totalCount} things done today
-            </p>
+          ) : null}
+          <ul className="mt-3 grid gap-3">
+            {plan.meals.map((meal) => {
+              const event = snapshot.schedule.events.find((e) => e.mealId === meal.id) ?? null;
+              const eventId = event?.id ?? `${today}:meal:${meal.id}`;
+              const done = doneIds.has(eventId);
+              return (
+                <li key={meal.id}>
+                  <MealCard
+                    meal={meal}
+                    status={done ? 'done' : skippedIds.has(eventId) ? 'skipped' : 'open'}
+                    showNumbers={showNumbers}
+                    onToggleDone={() => {
+                      if (done) store.uncompleteEvent(eventId);
+                      else store.completeEvent(eventId, today);
+                    }}
+                    onSkip={() => setSkipping(meal.slot)}
+                    onUndoSkip={() => store.uncompleteEvent(eventId)}
+                    onPickIngredient={setPicked}
+                  />
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+
+        <section aria-labelledby="today-grocery">
+          <div className="mb-3 flex items-baseline justify-between gap-3">
+            <h2 id="today-grocery" className="text-lg font-semibold tracking-tight text-ink">
+              Shopping for today
+            </h2>
+            {toBuy.length > 0 ? (
+              <p className="nums text-[0.8125rem] text-ink-2">
+                {toBuy.length} items, about ₹{Math.round(groceryTotal(snapshot.grocery).value)}
+              </p>
+            ) : null}
+          </div>
+          <Card className="px-4 py-2">
+            {toBuy.length === 0 ? (
+              <div className="py-2">
+                <EmptyState icon="🧺" title="Nothing to buy" detail="Everything in today&rsquo;s plan is already at home." />
+              </div>
+            ) : (
+              <ul className="divide-y divide-line">
+                {toBuy.map((item) => (
+                  <li key={item.id}>
+                    <GroceryRow item={item} onToggle={() => store.togglePantry(item.foodKey)} />
+                  </li>
+                ))}
+              </ul>
+            )}
+            {atHome.length > 0 ? (
+              <details className="border-t border-line">
+                <summary className="focus-ring flex min-h-11 cursor-pointer items-center text-xs font-semibold text-ink-2">
+                  Already at home ({atHome.length})
+                </summary>
+                <ul className="divide-y divide-line pb-1">
+                  {atHome.map((item) => (
+                    <li key={item.id}>
+                      <GroceryRow item={item} onToggle={() => store.togglePantry(item.foodKey)} />
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
           </Card>
         </section>
 
@@ -471,12 +382,14 @@ export function Today(): ReactNode {
                 </span>
               }
             />
+            <div className="mt-4">
             <Meter
               value={progress.hydration.value}
               label="Drunk so far"
               tone="calm"
               suffix={`${Math.round(progress.hydration.value * 100)}%`}
             />
+            </div>
             <div className="mt-4 grid grid-cols-3 gap-2">
               {QUICK_ADD_ML.map((ml) => (
                 <Button
@@ -498,120 +411,24 @@ export function Today(): ReactNode {
           </Card>
         </section>
 
-        <section aria-labelledby="today-meals">
-          <h2 id="today-meals" className="sr-only">
-            Your food for today
-          </h2>
-          <div className="flex items-end justify-between gap-3">
-            <div>
-              <SectionTitle
-                title="Your food for today"
-                hint={`${formatCost(plan.totalCost)} · ${budget.detail}`}
-                icon={<Flame size={16} className="text-warm" />}
-              />
-            </div>
-            <Pill tone={budgetTone}>{budget.tone === 'over' ? 'Over budget' : 'Within budget'}</Pill>
-          </div>
-          <Card tone="accent" className="mt-3 p-3.5">
-            <div className="flex items-start gap-2.5">
-              <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-                <Sparkles size={15} aria-hidden />
-              </span>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-ink">Planned around your profile</p>
-                <p className="mt-1 text-xs leading-relaxed text-ink-2">
-                  {DIET_LABELS[state.diet.dietType]} · {GOAL_LABELS[store.profile?.goal ?? 'build-healthy-lifestyle']} · ₹{state.settings.dailyBudget}/day
-                  {' '}· {Math.round(day.targets.protein.value)} g protein target
-                </p>
-              </div>
-            </div>
-          </Card>
-          <ul className="stagger mt-3 grid gap-3">
-            {plan.meals.map((meal) => {
-              const event = snapshot.schedule.events.find((e) => e.mealId === meal.id) ?? null;
-              const eventId = event?.id ?? `${today}:meal:${meal.id}`;
-              return (
-                <MealCard
-                  key={meal.id}
-                  meal={meal}
-                  event={event}
-                  done={doneIds.has(eventId)}
-                  onComplete={() => {
-                    if (doneIds.has(eventId)) store.uncompleteEvent(eventId);
-                    else store.completeEvent(eventId, today);
-                  }}
-                  onSkip={() => setSkipping(meal.slot)}
-                />
-              );
-            })}
-          </ul>
-        </section>
-
-        <section aria-labelledby="today-grocery">
-          <h2 id="today-grocery" className="sr-only">
-            Shopping list
+        <section aria-labelledby="today-progress">
+          <h2 id="today-progress" className="sr-only">
+            Where you are
           </h2>
           <Card>
             <SectionTitle
-              title="Shopping list"
-              hint={`${groceryToBuy.length} to buy · ${formatCost(groceryCost)} estimated`}
-              icon={<ShoppingBasket size={16} className="text-accent" />}
-              action={<Pill tone="neutral">{groceryToBuy.length}</Pill>}
+              title="How today is going"
+              hint={progress.disclaimer}
+              action={
+                <Pill tone={allDone ? 'accent' : 'neutral'}>{allDone ? 'All done' : `${doneCount} of ${totalCount} done`}</Pill>
+              }
             />
-            {groceryToBuy.length === 0 ? (
-              <div className="mt-4">
-                <EmptyState
-                  icon="🧺"
-                  title="Nothing to buy"
-                  detail="Everything in today&rsquo;s plan is already in your kitchen."
-                />
-              </div>
-            ) : (
-              <ul className="stagger mt-4 grid gap-2">
-                {groceryToBuy.slice(0, 8).map((item) => {
-                  const owned = Object.keys(state.pantry).includes(item.foodKey);
-                  return (
-                    <li key={item.id}>
-                      <button
-                        type="button"
-                        onClick={() => store.togglePantry(item.foodKey)}
-                        aria-pressed={owned}
-                        className="press focus-ring flex w-full items-center gap-3 rounded-md border border-transparent px-2 py-2 text-left hover:border-line hover:bg-surface-2"
-                      >
-                        <span
-                          aria-hidden
-                          className={`flex size-9 shrink-0 items-center justify-center rounded-xl text-lg transition-colors ${
-                            owned ? 'bg-accent-soft text-accent' : 'bg-surface-2 text-ink'
-                          }`}
-                        >
-                          {item.emoji}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className={`block text-[0.8125rem] font-medium ${owned ? 'text-ink-3 line-through' : 'text-ink'}`}>
-                            {item.name}
-                          </span>
-                          {item.seasonalNote ? (
-                            <span className="block text-[0.6875rem] text-ink-3">{item.seasonalNote}</span>
-                          ) : null}
-                        </span>
-                        <span className="nums shrink-0 text-right text-xs text-ink-3">
-                          {item.buyUnitLabel}
-                          <span className="mx-1.5 text-ink-4" aria-hidden>
-                            ·
-                          </span>
-                          <span className="font-semibold text-ink-2">{formatCost(item.estimatedCost)}</span>
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            {groceryToBuy.length > 8 ? (
-              <p className="mt-3 text-xs text-ink-3">
-                Plus {groceryToBuy.length - 8} more from this week&rsquo;s plan.
-              </p>
-            ) : null}
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <Meter value={progress.nutrition.value} label="Meals" suffix={`${progress.mealsDone} of ${progress.mealsTotal}`} />
+              <Meter value={progress.exercise.value} label="Movement" tone="warm" />
+              <Meter value={progress.hydration.value} label="Water" tone="calm" />
+              <Meter value={progress.sleep.value} label="Sleep routine" tone="calm" />
+            </div>
           </Card>
         </section>
 
@@ -723,12 +540,28 @@ export function Today(): ReactNode {
         </section>
       </div>
 
-      <footer className="mt-8 hairline flex flex-wrap items-center justify-between gap-3 pt-4">
-        <p className="max-w-md text-xs leading-relaxed text-ink-3">{DISCLAIMER_SHORT}</p>
-        <div className="shrink-0">
-          <Stat value={shortDate(today)} label="saved on this device" />
-        </div>
+      <footer className="hairline mt-8 pt-4">
+        <p className="text-xs leading-relaxed text-ink-3">{DISCLAIMER_SHORT}</p>
       </footer>
+
+      <IngredientSheet
+        item={picked}
+        owned={picked !== null && store.pantryKeys.includes(picked.foodKey)}
+        showNumbers={showNumbers}
+        onClose={() => setPicked(null)}
+        onNotToday={() => {
+          if (picked) store.excludeForDay(picked.foodKey, today);
+          setPicked(null);
+        }}
+        onNever={() => {
+          if (picked) store.dislikeFood(picked.foodKey);
+          setPicked(null);
+        }}
+        onToggleOwned={() => {
+          if (picked) store.togglePantry(picked.foodKey);
+          setPicked(null);
+        }}
+      />
 
       <Sheet
         open={skipping !== null}
@@ -800,28 +633,6 @@ export function Today(): ReactNode {
               </Button>
             ))}
           </div>
-        </div>
-      </Sheet>
-
-      <Sheet
-        open={resetting}
-        title="Start over?"
-        description="This clears your profile and every plan saved on this device. It cannot be undone."
-        onClose={() => setResetting(false)}
-      >
-        <div className="grid gap-2">
-          <Button
-            variant="danger"
-            onClick={() => {
-              store.reset();
-              setResetting(false);
-            }}
-          >
-            Yes, clear everything
-          </Button>
-          <Button variant="secondary" onClick={() => setResetting(false)}>
-            Keep my data
-          </Button>
         </div>
       </Sheet>
     </div>

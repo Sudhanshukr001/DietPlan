@@ -26,18 +26,16 @@ function NavItem({
       type="button"
       aria-current={active ? 'page' : undefined}
       onClick={onClick}
-      className="group flex flex-1 flex-col items-center justify-center gap-0.5 px-1 pb-[calc(env(safe-area-inset-bottom,0px)+4px)] pt-1"
+      className="press focus-ring group flex min-h-14 flex-1 flex-col items-center justify-center gap-1 rounded-md"
     >
       <span
-        className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
-          active
-            ? 'bg-accent text-accent-ink shadow-soft'
-            : 'text-ink-3 group-hover:bg-surface-2'
+        className={`flex h-7 w-14 items-center justify-center rounded-full transition-colors ${
+          active ? 'bg-accent-soft-2 text-accent' : 'text-ink-3 group-hover:bg-surface-2'
         }`}
       >
         {icon}
       </span>
-      <span className={`text-[11px] font-medium ${active ? 'text-ink' : 'text-ink-3'}`}>{label}</span>
+      <span className={`text-[0.6875rem] leading-none ${active ? 'font-semibold text-ink' : 'font-medium text-ink-3'}`}>{label}</span>
     </button>
   );
 }
@@ -48,7 +46,7 @@ export function BottomNav({ value, onChange }: BottomNavProps): React.ReactNode 
       aria-label="Main navigation"
       className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface-glass backdrop-blur-xl supports-[backdrop-filter]:bg-surface-glass"
     >
-      <div className="mx-auto flex max-w-2xl items-center justify-between px-3 pt-1">
+      <div className="mx-auto flex max-w-2xl items-center justify-between px-3 pb-[env(safe-area-inset-bottom,0px)] pt-1">
         <NavItem
           id="today"
           label="Today"

@@ -30,7 +30,7 @@ export function Card({
 }): ReactNode {
   return (
     <Tag
-      className={`card edge-light p-5 ${CARD_TONES[tone]} ${interactive ? 'lift' : ''} ${className}`}
+      className={`card edge-light ${/(^|\s)!?p[xytb]?-/.test(className) ? '' : 'p-5'} ${CARD_TONES[tone]} ${interactive ? 'lift' : ''} ${className}`}
     >
       {children}
     </Tag>
@@ -304,13 +304,7 @@ export function Meter({
         <div
           className={`relative h-full overflow-hidden rounded-full transition-[width] duration-700 ease-[var(--ease-out-soft)] ${tones[tone] ?? tones.accent}`}
           style={{ width: `${pct}%` }}
-        >
-          <span
-            aria-hidden
-            className="absolute inset-y-0 -left-1/3 w-1/3 bg-[image:var(--gradient-sheen)]"
-            style={{ animation: 'sheen 2.6s var(--ease-out-soft) 0.4s infinite' }}
-          />
-        </div>
+        />
       </div>
       {detail ? <p className="mt-1 text-xs leading-relaxed text-ink-3">{detail}</p> : null}
     </div>
@@ -432,9 +426,12 @@ export function Field({
   hint,
   children,
   control = false,
+  error,
 }: {
   readonly label: string;
   readonly hint?: string;
+  /** Shown under the control, and announced, when the value cannot be used. */
+  readonly error?: string;
   readonly children: ReactNode;
   /** Force label semantics when the control is wrapped, e.g. by a ₹ prefix. */
   readonly control?: boolean;
@@ -445,6 +442,11 @@ export function Field({
       <span className="text-[0.8125rem] font-semibold text-ink">{label}</span>
       {hint ? <span className="mt-0.5 block text-xs leading-relaxed text-ink-3">{hint}</span> : null}
       <div className="mt-2">{children}</div>
+      {error ? (
+        <p role="alert" className="mt-1.5 text-xs font-medium text-alert">
+          {error}
+        </p>
+      ) : null}
     </Tag>
   );
 }
@@ -468,6 +470,35 @@ export function EmptyState({
       {icon ? <span className="text-2xl" aria-hidden>{icon}</span> : null}
       <p className="text-sm font-semibold text-ink">{title}</p>
       {detail ? <p className="max-w-xs text-xs leading-relaxed text-ink-3">{detail}</p> : null}
+    </div>
+  );
+}
+
+/** One plain sentence the user should not miss, with an optional next step. */
+export function Notice({
+  children,
+  tone = 'warm',
+  icon,
+  action,
+}: {
+  readonly children: ReactNode;
+  readonly tone?: 'warm' | 'calm' | 'accent' | 'alert';
+  readonly icon?: ReactNode;
+  readonly action?: ReactNode;
+}): ReactNode {
+  const tones: Record<string, string> = {
+    warm: 'border-warm-line bg-warm-soft',
+    calm: 'border-calm-line bg-calm-soft',
+    accent: 'border-accent-line bg-accent-soft',
+    alert: 'border-alert-line bg-alert-soft',
+  };
+  return (
+    <div className={`flex items-start gap-2.5 rounded-md border px-3.5 py-3 ${tones[tone]}`}>
+      {icon ? <span className="mt-0.5 shrink-0 text-ink-2">{icon}</span> : null}
+      <div className="min-w-0 flex-1 text-[0.8125rem] leading-relaxed text-ink">
+        {children}
+        {action ? <div className="mt-2.5">{action}</div> : null}
+      </div>
     </div>
   );
 }

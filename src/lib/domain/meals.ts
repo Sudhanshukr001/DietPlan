@@ -31,19 +31,21 @@ import type {
   MealSlot,
   MinuteOfDay,
   NutritionTotals,
-  Portion,
   Profile,
   SeasonId,
 } from './types/index';
 import { FOODS, getFood, nutritionForGrams, sumNutrition } from './data/foods';
-import { costOfPortion, formatCost, totalCost, cheapestAllowed, EXPENSIVE_EXCLUSIONS } from './budget';
+import { costOfPortion, totalCost, cheapestAllowed, EXPENSIVE_EXCLUSIONS } from './budget';
 import { dietFilter, isAllowed, type DietFilter } from './diet';
 import { isInSeason, rankSubstitutes, regionMultiplier, regionProfile, seasonSafetyNote } from './seasonal';
 import { proteinDensity } from './nutrition';
 import { clampMinute } from './time';
 import { foodSafetyTopicsFor } from './safety';
 import { MEAL_WINDOW_MINUTES } from './mealWindows';
+import { fitPortions, portionLimit, snapToLimit, type FitItem } from './portionFit';
+import { dishTitle, portionLabel } from './dishes';
 import {
+  daysApart,
   eggServingsFor,
   foodSignal,
   jitter,
@@ -89,6 +91,11 @@ export interface NutritionStatus {
   readonly targetFiber: number;
   /** Short, honest, non-clinical notes. Empty when the day is well balanced. */
   readonly notes: readonly string[];
+  /**
+   * Daily budget at which this person's targets fit, when today's budget is what
+   * holds the plan back. Null when money is not the limit.
+   */
+  readonly suggestedBudget: number | null;
 }
 
 export interface MealPlan {
@@ -145,34 +152,8 @@ export function energyScale(targetCalories: number, baseCalories: number): numbe
   return Math.round(Math.max(0.7, Math.min(1.5, ratio)) * 100) / 100;
 }
 
-/** Clamped here so a mis-typed target can never produce an absurd plate. */
-const MAX_ENERGY_SCALE = 1.5;
-const MIN_ENERGY_SCALE = 0.7;
-
-function scaledGrams(base: Portion, scale: number, floor = 10): number {
-  return Math.max(floor, Math.round((base.grams * scale) / 5) * 5);
-}
-
-function relabel(portion: Portion, grams: number): Portion {
-  if (portion.unit === 'g' || portion.unit === 'ml') {
-    return {
-      grams,
-      gramsLow: Math.max(5, Math.round(grams * 0.85)),
-      gramsHigh: Math.round(grams * 1.15),
-      label: `${grams} ${portion.unit}`,
-      unit: portion.unit,
-    };
-  }
-  const count = Math.max(1, Math.round(grams / portion.grams));
-  const base = portion.label.replace(/^\d+\s+/, '');
-  return {
-    grams,
-    gramsLow: Math.max(5, Math.round(grams * 0.85)),
-    gramsHigh: Math.round(grams * 1.15),
-    label: `${count} ${base}`,
-    unit: portion.unit,
-  };
-}
+const NEUTRAL_ENERGY_MIN = 0.5;
+const NEUTRAL_ENERGY_MAX = 2.4;
 
 // ---------------------------------------------------------------------------
 // Ingredient construction
@@ -180,78 +161,95 @@ function relabel(portion: Portion, grams: number): Portion {
 
 interface IngredientSpec {
   readonly key: FoodKey;
+  /** Neutral serving. The fitting stage turns it into this person's portion. */
   readonly grams: number;
-  /** Overrides the food name in the meal subtitle when phrasing matters. */
-  readonly displayName?: string;
+  /** A garnish: eaten with the meal but not what the meal is. */
   readonly optional?: boolean;
+  /** The plan still works without it, so it goes first when money or energy is tight. */
+  readonly droppable?: boolean;
   readonly prepNote?: string;
-  readonly labelOverride?: string;
 }
 
-function buildIngredient(
-  spec: IngredientSpec,
+/** A meal whose foods are chosen but whose portions are not settled yet. */
+interface MealDraft {
+  readonly slot: MealSlot;
+  readonly title: string;
+  readonly specs: readonly IngredientSpec[];
+  /** Built from what is really on the plate, so a dropped food leaves no stray step. */
+  readonly prepSteps: (has: (key: FoodKey) => boolean) => readonly string[];
+  readonly prepMinutes: number;
+  readonly hydrationMl: number;
+  readonly tags: readonly string[];
+  readonly startMinute: MinuteOfDay;
+  readonly windowMinutes?: number;
+}
+
+/** Grams of atta in one gram of cooked roti. */
+export const ATTA_PER_ROTI_GRAM = 0.85;
+
+/** The user's own price for a food. Rotis follow whatever they pay for atta. */
+export function priceOverride(
+  key: FoodKey,
   overrides: Readonly<Partial<Record<FoodKey, number>>>,
-  region: Profile['region'],
-): MealIngredient | null {
+): number | undefined {
+  const own = overrides[key];
+  if (own !== undefined) return own;
+  const atta = overrides.atta;
+  if (key !== 'roti' || atta === undefined) return undefined;
+  const roti = getFood('roti');
+  return roti ? (atta * ATTA_PER_ROTI_GRAM * roti.price.unitGrams) / 1000 : undefined;
+}
+
+function costFor(ctx: Ctx, key: FoodKey, grams: number): Estimate<number> {
+  const override = priceOverride(key, ctx.overrides);
+  return costOfPortion(key, grams, {
+    multiplier: ctx.multiplier,
+    ...(override !== undefined ? { override } : {}),
+  });
+}
+
+function buildIngredient(ctx: Ctx, spec: IngredientSpec): MealIngredient | null {
   const food = getFood(spec.key);
   if (!food) return null;
-
-  const cost = costOfPortion(spec.key, spec.grams, {
-    multiplier: regionMultiplier(region),
-    override: overrides[spec.key],
-  });
-  const base = food.defaultPortion;
-  const portion =
-    spec.labelOverride !== undefined
-      ? { ...relabel(base, spec.grams), label: spec.labelOverride }
-      : relabel(base, spec.grams);
-
   return {
     foodKey: spec.key,
     name: food.name,
     emoji: food.emoji,
-    portion,
+    portion: {
+      grams: spec.grams,
+      gramsLow: Math.max(5, Math.round(spec.grams * 0.85)),
+      gramsHigh: Math.round(spec.grams * 1.15),
+      label: portionLabel(food, spec.grams),
+      unit: food.defaultPortion.unit,
+    },
     nutrition: nutritionForGrams(spec.key, spec.grams),
-    cost,
+    cost: costFor(ctx, spec.key, spec.grams),
     prepNote: spec.prepNote,
     optional: spec.optional ?? false,
     allergenNote: food.allergens.length > 0 ? `contains ${food.allergens.join(', ')}` : undefined,
   };
 }
 
-/** Filter out anything the user cannot eat; returns null if the meal collapses. */
-function safeIngredients(
-  specs: readonly IngredientSpec[],
-  filter: DietFilter,
-  overrides: Readonly<Partial<Record<FoodKey, number>>>,
-  region: Profile['region'],
-): readonly MealIngredient[] {
-  // Merge duplicate keys before building. Without this a scorer that picks sattu
-  // as both the protein and the carbohydrate produced "sattu + sattu" on one
-  // plate, which reads as a bug and double-counts against the budget.
+/** Drops anything the user cannot eat and merges a food listed twice. */
+function legalSpecs(specs: readonly IngredientSpec[], filter: DietFilter): readonly IngredientSpec[] {
   const merged = new Map<FoodKey, IngredientSpec>();
   for (const spec of specs) {
-    const existing = merged.get(spec.key);
-    if (existing) {
-      merged.set(spec.key, {
-        ...existing,
-        grams: existing.grams + spec.grams,
-        optional: existing.optional && (spec.optional ?? false),
-      });
-    } else {
-      merged.set(spec.key, spec);
-    }
-  }
-
-  const out: MealIngredient[] = [];
-  for (const spec of merged.values()) {
     const food = getFood(spec.key);
-    if (!food) continue;
-    if (!isAllowed(food, filter)) continue;
-    const ing = buildIngredient(spec, overrides, region);
-    if (ing) out.push(ing);
+    if (!food || !isAllowed(food, filter)) continue;
+    const existing = merged.get(spec.key);
+    merged.set(
+      spec.key,
+      existing
+        ? {
+            ...existing,
+            grams: existing.grams + spec.grams,
+            optional: (existing.optional ?? false) && (spec.optional ?? false),
+            droppable: (existing.droppable ?? false) && (spec.droppable ?? false),
+          }
+        : spec,
+    );
   }
-  return out;
+  return [...merged.values()];
 }
 
 // ---------------------------------------------------------------------------
@@ -261,16 +259,16 @@ function safeIngredients(
 const WHY: Record<MealSlot, (highProtein: boolean) => string> = {
   breakfast: (hp) =>
     hp
-      ? 'Protein at breakfast steadies your appetite for the rest of the morning, and the carbohydrate gives you energy to start. Boiled rather than fried keeps the fat low.'
-      : 'Carbohydrate and some fibre at breakfast give you steady energy through the morning. Adding dal, chana or eggs raises the protein without much cost.',
+      ? 'Protein at breakfast steadies your appetite for the rest of the morning, and the carbohydrate gives you energy to start.'
+      : 'Carbohydrate and some fibre at breakfast give you steady energy through the morning. Fruit later in the morning adds what this meal is light on.',
   fruit: () =>
     'Fruit brings vitamin C, which helps your body absorb the iron in dal and leafy greens, plus fibre and water. One serving is plenty.',
   lunch: (hp) =>
     hp
       ? 'Dal or chana gives real protein and fibre, and it is among the cheapest ways to do that. Rice or roti supplies the carbohydrate, and vegetables add micronutrients most meals miss.'
-      : 'Dal, rice or roti and a cooked vegetable make a complete, balanced and inexpensive meal. Adding curd adds calcium and probiotics.',
+      : 'Dal, rice or roti and a cooked vegetable make a complete, balanced and inexpensive meal.',
   snack: () =>
-    'A small snack between meals keeps you from getting hungrier than is comfortable by dinner. Roasted chana or a spoon of peanuts give protein and healthy fat.',
+    'A small snack between meals keeps you from getting hungrier than is comfortable by dinner.',
   dinner: () =>
     'A lighter dinner than lunch suits most people, especially if you exercised earlier. Keep protein in it so you are not hungry before bed.',
 };
@@ -295,107 +293,65 @@ const PREP_SAFETY: Partial<Record<FoodKey, string>> = {
 // ---------------------------------------------------------------------------
 
 export function buildMealPlan(input: MealPlanInput): MealPlan {
-  const { diet } = input;
-  const filter = dietFilter(diet);
+  const base = dietFilter(input.diet);
+  // "I don't have this today" is as binding as "never suggest this", for one day.
+  const excluded = input.dayPreference?.excluded ?? [];
+  const filter: DietFilter =
+    excluded.length > 0 ? { ...base, neverAgain: new Set([...base.neverAgain, ...excluded]) } : base;
 
-  // Pass 1 — build at neutral scale purely to measure what the database's own
-  // default portions produce. Everything downstream is relative to this number,
-  // which is what makes age, height, sex, activity and goal reach the plate.
-  const baseline = assemble({ input, filter, energyScale: 1 });
-
-  // Pass 2 — scale to the user's own energy target.
-  // History is what rotation runs on. On a user's very first day there is none,
-  // and a rotation engine with no memory just returns the same answer every day —
-  // which is the exact bug this replaces. So when there is no real history we
-  // synthesise it by planning the preceding few days and reading back what they
-  // would have been. Deterministic, so a plan regenerated mid-day is unchanged.
-  let scale = energyScale(input.targets.calories, baseline.totalNutrition.calories);
-
-  const history = input.history && input.history.length > 0 ? input.history : synthesizeHistory(input, filter, scale);
+  // Rotation needs a memory. On a first day there is none, so the preceding few days
+  // are planned and read back. Deterministic, so a rebuilt plan does not change.
+  const history = input.history && input.history.length > 0 ? input.history : synthesizeHistory(input, filter);
   const contextual: MealPlanInput = { ...input, history };
 
-  let plan = assemble({ input: contextual, filter, energyScale: scale });
+  // Step 1: choose foods. Step 2: fit the portions to this person and this budget.
+  let ctx = makeCtx(contextual, filter, 0);
+  let drafts = draftDay(ctx);
+  let fitted = fitDay(ctx, drafts, input.dailyBudget);
 
-  // Pass 3 — calibrate. One correction is not enough: portions are rounded to whole
-  // rotis and whole eggs and clamped by sensible floors, so the response to a scale
-  // change is not linear. Iterate a few times and keep whatever sits closest to
-  // the user's own target.
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const next = energyScale(input.targets.calories, plan.totalNutrition.calories);
-    if (Math.abs(next - scale) < 0.015) break;
-    const candidate = assemble({ input: contextual, filter, energyScale: next });
-    const improved =
-      Math.abs(candidate.totalNutrition.calories - input.targets.calories) <
-      Math.abs(plan.totalNutrition.calories - input.targets.calories);
-    if (!improved) break;
-    scale = next;
-    plan = candidate;
-  }
-
-  // Pass 4 — protein top-up. Variety alone will not hit a protein target; if the
-  // day is short, add a real protein source, so the fix is nutritional rather than
-  // cosmetic.
-  if (plan.totalNutrition.protein < input.targets.protein * 0.92) {
-    const boosted = assemble({ input: contextual, filter, energyScale: scale, proteinTopUp: true });
-    if (boosted.totalNutrition.protein > plan.totalNutrition.protein) {
-      // Re-calibrate against the larger plan rather than accepting the overshoot.
-      const corrected = energyScale(input.targets.calories * 0.99, boosted.totalNutrition.calories);
-      const reconciled = assemble({
-        input: contextual,
-        filter,
-        energyScale: corrected,
-        proteinTopUp: true,
-      });
-      const boostedCloser =
-        Math.abs(reconciled.totalNutrition.calories - input.targets.calories) <
-        Math.abs(boosted.totalNutrition.calories - input.targets.calories);
-      plan = boostedCloser && reconciled.totalNutrition.protein >= plan.totalNutrition.protein
-        ? reconciled
-        : boosted;
+  // If portions alone cannot reach the protein target, try adding a real protein
+  // source or two. A small handicap stops extra foods winning by a hair.
+  if (fitted.protein < input.targets.protein * 0.95) {
+    for (const level of [1, 2] as const) {
+      const richer = makeCtx(contextual, filter, level);
+      const richerDrafts = draftDay(richer);
+      const candidate = fitDay(richer, richerDrafts, input.dailyBudget);
+      if (candidate.score + 0.05 < fitted.score) {
+        ctx = richer;
+        drafts = richerDrafts;
+        fitted = candidate;
+      }
     }
   }
 
-  plan = withFocusAndNutrition(plan, contextual);
-  return plan;
+  const meals = separateWindows(
+    sortBySlot(drafts.map((draft, i) => finishMeal(ctx, draft, fitted.specs[i] ?? []))),
+  );
+  return describeDay(ctx, meals, fitted, suggestBudget(ctx, drafts, fitted));
 }
 
 /** How many prior days to replay when there is no stored history yet. */
 const HISTORY_BOOTSTRAP_DAYS = 5;
 
-function synthesizeHistory(
-  input: MealPlanInput,
-  filter: DietFilter,
-  scale: number,
-): readonly MealHistoryEntry[] {
+function synthesizeHistory(input: MealPlanInput, filter: DietFilter): readonly MealHistoryEntry[] {
   let accumulated: MealHistoryEntry[] = [];
-
-  // Oldest first, so each day sees the ones before it — the same ordering a real
-  // history arrives in.
+  // Oldest first, so each day sees the ones before it.
   for (let back = HISTORY_BOOTSTRAP_DAYS; back >= 1; back -= 1) {
     const date = shiftDay(input.date, -back);
-    const dayPlan = assemble({
-      input: { ...input, date, history: accumulated },
-      filter,
-      energyScale: scale,
-    });
+    // Which foods were eaten is all rotation reads, so portions are never fitted here.
+    const drafts = draftDay(makeCtx({ ...input, date, history: accumulated }, filter, 0));
     const meals: Record<string, readonly FoodKey[]> = {};
-    for (const meal of dayPlan.meals) meals[meal.id] = meal.ingredients.map((i) => i.foodKey);
+    for (const draft of drafts) meals[`${date}:${draft.slot}`] = draft.specs.map((s) => s.key);
     accumulated = [{ date, meals }, ...accumulated];
   }
-
   return accumulated;
 }
 
-function assemble(params: {
-  readonly input: MealPlanInput;
-  readonly filter: DietFilter;
-  readonly energyScale: number;
-  readonly proteinTopUp?: boolean;
-}): MealPlan {
-  const { input } = params;
-  const ctx: Ctx = {
+function makeCtx(input: MealPlanInput, filter: DietFilter, proteinTopUp: 0 | 1 | 2): Ctx {
+  const perThousandKcal = input.dailyBudget / Math.max(0.8, input.targets.calories / 1000);
+  return {
     input,
-    filter: params.filter,
+    filter,
     multiplier: regionMultiplier(input.profile.region),
     region: regionProfile(input.profile.region),
     overrides: input.priceOverrides,
@@ -403,51 +359,166 @@ function assemble(params: {
     availability: input.availability ?? {},
     pantry: new Set(input.pantry),
     dayPreference: input.dayPreference,
-    energyScale: params.energyScale,
-    proteinTopUp: params.proteinTopUp ?? false,
+    proteinTopUp,
+    perThousandKcal,
+    comfort: Math.max(0, Math.min(1, (perThousandKcal - 45) / 120)),
     usedToday: new Set(),
   };
+}
 
-  // Built one at a time so each meal can see what the earlier ones already chose.
-  const usedToday = ctx.usedToday;
-  const meals: Meal[] = [];
+/** Chooses every food in the day. Each meal sees what earlier ones already used. */
+function draftDay(ctx: Ctx): readonly MealDraft[] {
+  const drafts: MealDraft[] = [];
   for (const build of [buildBreakfast, buildFruit, buildLunch, buildSnack, buildDinner]) {
-    const meal = build(ctx);
-    meals.push(meal);
-    for (const ingredient of meal.ingredients) {
-      // Rice is the default carbohydrate, not a variety signal. Counting it would
-      // lock every other grain out of the day.
-      if (ingredient.foodKey !== 'rice') usedToday.add(ingredient.foodKey);
+    const draft = build(ctx);
+    const specs = legalSpecs(draft.specs, ctx.filter);
+    drafts.push({ ...draft, specs });
+    for (const spec of specs) {
+      // Grains are the base of the plate, not a variety signal.
+      if (spec.key !== 'rice' && spec.key !== 'roti') ctx.usedToday.add(spec.key);
     }
   }
+  return drafts;
+}
 
-  const timed = separateWindows(sortBySlot(meals));
-  const totalNutrition = sumNutrition(timed.map((m) => m.nutrition));
-  const dayCost = totalCost(timed.map((m) => m.cost));
-  const withinBudget = dayCost.value <= input.dailyBudget * 1.15;
+interface FittedDay {
+  readonly specs: readonly (readonly IngredientSpec[])[];
+  readonly calories: number;
+  readonly protein: number;
+  readonly cost: number;
+  readonly score: number;
+  readonly energyScale: number;
+}
 
-  const advisoryNotes: string[] = [];
-  if (!withinBudget) {
-    advisoryNotes.push(
-      `This plan came to about ${formatCost(dayCost)}, slightly over your ₹${input.dailyBudget} budget. The cheapest swap available is shown on each meal.`,
-    );
+/**
+ * How far a food's portion follows body size and appetite. Someone who needs twice
+ * the energy eats about twice the rice, not twice the spinach.
+ */
+function flexOf(food: Food): { readonly follow: number; readonly hold: number } {
+  switch (food.category) {
+    case 'staple':
+      return { follow: 1, hold: 0.06 };
+    case 'vegetable':
+      return food.key === 'onion' || food.key === 'tomato' ? { follow: 0, hold: 0.3 } : { follow: 0.4, hold: 0.25 };
+    case 'fruit':
+      return { follow: 0.4, hold: 0.2 };
+    case 'fat':
+      return { follow: 0.6, hold: 0.1 };
+    default:
+      return { follow: 0.8, hold: 0.05 };
   }
+}
 
-  const distinctFoods = new Set(timed.flatMap((m) => m.ingredients.map((i) => i.foodKey)));
-  const distinctCategories = new Set(
-    timed.flatMap((m) => m.ingredients.map((i) => getFood(i.foodKey)?.category)).filter(Boolean),
+function fitDay(ctx: Ctx, drafts: readonly MealDraft[], budget: number): FittedDay {
+  const { targets, profile } = ctx.input;
+  const flat = drafts.flatMap((draft, meal) =>
+    draft.specs.flatMap((spec) => {
+      const food = getFood(spec.key);
+      return food ? [{ meal, slot: draft.slot, spec, food }] : [];
+    }),
+  );
+  const neutral = flat.reduce((sum, i) => sum + (i.food.nutrition.calories * i.spec.grams) / 100, 0);
+  const scale = Math.max(
+    NEUTRAL_ENERGY_MIN,
+    Math.min(NEUTRAL_ENERGY_MAX, targets.calories / Math.max(1, neutral)),
   );
 
-  return {
+  const items: FitItem[] = flat.map(({ spec, slot, food }) => {
+    const { follow, hold } = flexOf(food);
+    const wanted = spec.grams * Math.pow(scale, follow) * (follow > 0 ? goalPortionFactor(profile.goal, slot) : 1);
+    const [min, max, step] = portionLimit(food);
+    const n = food.nutrition;
+    return {
+      natural: snapToLimit(food, wanted),
+      min,
+      max,
+      step,
+      droppable: spec.droppable ?? false,
+      hold,
+      kcalPerGram: n.calories / 100,
+      proteinPerGram: n.protein / 100,
+      fatPerGram: n.fat / 100,
+      fiberPerGram: n.fiber / 100,
+      // Priced over 10 kg so rounding to paise does not distort a per-gram rate.
+      costPerGram: costFor(ctx, food.key, 10_000).value / 10_000,
+    };
+  });
+
+  const { grams, score } = fitPortions(items, {
+    calories: targets.calories,
+    protein: targets.protein,
+    fiber: targets.fiber ?? 25,
+    budget,
+  });
+
+  const specs: IngredientSpec[][] = drafts.map(() => []);
+  let calories = 0;
+  let protein = 0;
+  let cost = 0;
+  flat.forEach(({ meal, spec }, i) => {
+    const g = grams[i] ?? 0;
+    const item = items[i];
+    if (g <= 0 || !item) return;
+    specs[meal]?.push({ ...spec, grams: g });
+    calories += g * item.kcalPerGram;
+    protein += g * item.proteinPerGram;
+    cost += g * item.costPerGram;
+  });
+  return { specs, calories, protein, cost, score, energyScale: Math.round(scale * 100) / 100 };
+}
+
+/**
+ * The budget at which these targets do fit, when money is what holds the plan back.
+ * Found by re-fitting the same foods, so it is this person's figure, not a generic one.
+ */
+function suggestBudget(ctx: Ctx, drafts: readonly MealDraft[], fitted: FittedDay): number | null {
+  const { targets, dailyBudget } = ctx.input;
+  // Measured against what these foods can reach with no money limit at all, so a very
+  // large appetite does not make the search look for a budget that cannot exist.
+  const free = fitDay(ctx, drafts, Number.MAX_SAFE_INTEGER);
+  const energyGoal = Math.min(targets.calories * 0.95, free.calories * 0.97);
+  const proteinGoal = Math.min(targets.protein * 0.9, free.protein * 0.95);
+  const meets = (day: FittedDay): boolean => day.calories >= energyGoal && day.protein >= proteinGoal;
+  const overspent = fitted.cost > dailyBudget * BUDGET_TOLERANCE;
+  if ((meets(fitted) && !overspent) || fitted.cost < dailyBudget * 0.9) return null;
+  let budget = dailyBudget;
+  for (let i = 0; i < 16; i += 1) {
+    budget = Math.ceil(Math.max(budget * 1.12, budget + 5) / 5) * 5;
+    const day = fitDay(ctx, drafts, budget);
+    if (day.cost <= budget && meets(day)) return budget;
+  }
+  return null;
+}
+
+/** Shop prices wobble by more than this, so a few rupees over is not "over budget". */
+const BUDGET_TOLERANCE = 1.05;
+
+function describeDay(
+  ctx: Ctx,
+  meals: readonly Meal[],
+  fitted: FittedDay,
+  suggestedBudget: number | null,
+): MealPlan {
+  const { input } = ctx;
+  const totalNutrition = sumNutrition(meals.map((m) => m.nutrition));
+  const dayCost = totalCost(meals.map((m) => m.cost));
+  const withinBudget = dayCost.value <= input.dailyBudget * BUDGET_TOLERANCE;
+  const ingredients = meals.flatMap((m) => m.ingredients);
+
+  const plan: MealPlan = {
     date: input.date,
-    meals: timed,
+    meals,
     totalNutrition,
     totalCost: dayCost,
     withinBudget,
-    varietyCount: distinctCategories.size,
-    advisoryNotes,
-    profileHash: profileHash(input.profile, input.diet),
-    distinctFoodCount: distinctFoods.size,
+    varietyCount: new Set(ingredients.map((i) => getFood(i.foodKey)?.category).filter(Boolean)).size,
+    advisoryNotes: withinBudget
+      ? []
+      : [
+          `Even with small portions this day comes to about ₹${Math.round(dayCost.value)}, over your ₹${input.dailyBudget} budget. Each meal shows its cheapest swap.`,
+        ],
+    profileHash: planHash(input),
+    distinctFoodCount: new Set(ingredients.map((i) => i.foodKey)).size,
     focus: { vegetable: null, fruit: null },
     nutrition: {
       targetCalories: input.targets.calories,
@@ -459,46 +530,53 @@ function assemble(params: {
       fiberGrams: Math.round(totalNutrition.fiber),
       targetFiber: input.targets.fiber ?? 25,
       notes: [],
+      suggestedBudget,
     },
-    energyScale: params.energyScale,
+    energyScale: fitted.energyScale,
   };
+  return withFocusAndNutrition(plan, input, ctx.filter);
 }
 
 // ---------------------------------------------------------------------------
 // Nutrition balance + "what should I buy today"
 // ---------------------------------------------------------------------------
 
-function withFocusAndNutrition(plan: MealPlan, input: MealPlanInput): MealPlan {
+function withFocusAndNutrition(plan: MealPlan, input: MealPlanInput, filter: DietFilter): MealPlan {
   const notes: string[] = [];
 
   const calorieRatio = plan.totalNutrition.calories / Math.max(1, input.targets.calories);
   const proteinRatio = plan.totalNutrition.protein / Math.max(1, input.targets.protein);
 
-  if (calorieRatio < 0.8) {
+  const { suggestedBudget } = plan.nutrition;
+  if (suggestedBudget !== null) {
     notes.push(
-      `This plan lands at about ${Math.round(plan.totalNutrition.calories)} kcal against an estimate of ${input.targets.calories}. Add an extra roti or a glass of milk if you are hungry — that closes the gap without a new meal.`,
+      `₹${input.dailyBudget} covers about ${Math.min(99, Math.round(Math.min(calorieRatio, proteinRatio) * 100))}% of what you need. Around ₹${suggestedBudget} a day would cover it with the same foods.`,
     );
-  } else if (calorieRatio > 1.2) {
-    notes.push(
-      `This plan comes to about ${Math.round(plan.totalNutrition.calories)} kcal, a little over your estimate of ${input.targets.calories}. Drop the oil and you are back in range.`,
-    );
-  }
-
-  if (proteinRatio < 0.85) {
-    notes.push(
-      `Protein is the one thing this plan cannot fully cover — about ${Math.round(plan.totalNutrition.protein)} g against an estimate of ${input.targets.protein} g. A boiled egg, a cup of curd or a handful of chana closes it.`,
-    );
+  } else {
+    if (calorieRatio < 0.9) {
+      notes.push('This plan is a little light for you. Add a roti or some rice if you are still hungry.');
+    } else if (calorieRatio > 1.12) {
+      notes.push('This plan is a little more than you need. Skip the snack if you are not hungry.');
+    }
+    if (proteinRatio < 0.85) {
+      const boosters = (['egg', 'curd', 'soy-chunks', 'chana-roasted', 'tofu', 'peanut'] as const)
+        .map((key) => usableFood(key, filter))
+        .filter((f): f is Food => f !== undefined)
+        .slice(0, 2)
+        .map((f) => f.name.replace(/\s*\(.*$/, '').toLowerCase());
+      notes.push(
+        `Protein is short today: about ${Math.round(plan.totalNutrition.protein)} g of ${input.targets.protein} g.${boosters.length > 0 ? ` A serving of ${boosters.join(' or ')} helps.` : ''}`,
+      );
+    }
   }
 
   const targetFiber = input.targets.fiber ?? 25;
   if (plan.totalNutrition.fiber < targetFiber * 0.7) {
-    notes.push(
-      'Fibre is light today. A guava, papaya or a bowl of salad with lunch fixes it.',
-    );
+    notes.push('Fibre is light today. One more vegetable or a piece of fruit helps.');
   }
 
   const multiplier = regionMultiplier(input.profile.region);
-  const allowed = allowedKeysOf(dietFilter(input.diet));
+  const allowed = allowedKeysOf(filter);
 
   const focus: DailyFocus = {
     vegetable: focusItem(plan, input, multiplier, allowed, 'vegetable'),
@@ -518,6 +596,7 @@ function withFocusAndNutrition(plan: MealPlan, input: MealPlanInput): MealPlan {
       fiberGrams: Math.round(plan.totalNutrition.fiber),
       targetFiber,
       notes,
+      suggestedBudget,
     },
   };
 }
@@ -702,8 +781,15 @@ interface Ctx {
   readonly dayPreference: DayPreference | undefined;
   /** Resolved once per build rather than once per candidate. */
   readonly region: ReturnType<typeof regionProfile>;
-  readonly energyScale: number;
-  readonly proteinTopUp: boolean;
+  /** 0 none, 1 adds a protein source at dinner, 2 adds one at breakfast as well. */
+  readonly proteinTopUp: 0 | 1 | 2;
+  /**
+   * Rupees per 1,000 kcal this person needs. ₹150 is comfortable for someone small
+   * and tight for a large, active one, so choices follow this and not the raw budget.
+   */
+  readonly perThousandKcal: number;
+  /** The same thing as 0 (counting every rupee) to 1 (plenty of room). */
+  readonly comfort: number;
   /**
    * Foods already chosen for an earlier meal *today*. Two sattu in one day, or the
    * same vegetable at lunch and dinner, reads as a broken plan to a human even
@@ -712,63 +798,43 @@ interface Ctx {
   readonly usedToday: Set<FoodKey>;
 }
 
-function finishMeal(
-  ctx: Ctx,
-  params: {
-    slot: MealSlot;
-    id: string;
-    title: string;
-    subtitle: string;
-    specs: readonly IngredientSpec[];
-    prepSteps: readonly string[];
-    prepMinutes: number;
-    hydrationMl: number;
-    tags: readonly string[];
-    startMinute: MinuteOfDay;
-    windowMinutes?: number;
-    alternatives?: readonly MealAlternative[];
-  },
-): Meal {
+function finishMeal(ctx: Ctx, draft: MealDraft, specs: readonly IngredientSpec[]): Meal {
   const { input } = ctx;
-  const ingredients = safeIngredients(
-    params.specs,
-    ctx.filter,
-    ctx.overrides,
-    input.profile.region,
-  );
+  const ingredients = specs
+    .map((spec) => buildIngredient(ctx, spec))
+    .filter((i): i is MealIngredient => i !== null);
 
   const nutrition = sumNutrition(ingredients.map((i) => i.nutrition));
-  const cost = totalCost(ingredients.map((i) => i.cost));
-
-  const start = clampMinute(params.startMinute);
-  const end = clampMinute(start + (params.windowMinutes ?? MEAL_WINDOW_MINUTES[params.slot]));
-
+  const start = clampMinute(draft.startMinute);
   const foodKeys = ingredients.map((i) => i.foodKey);
   const safety = foodSafetyTopicsFor(foodKeys);
   const monsoon = seasonSafetyNote(input.season);
+  const main = ingredients.filter((i) => !i.optional).map((i) => i.foodKey);
 
   const prepSteps = [
-    ...params.prepSteps,
+    ...(monsoon ? [monsoon] : []),
+    ...draft.prepSteps((key) => foodKeys.includes(key)),
     ...safety.map((s) => `${s.title}: ${s.detail}`),
   ].slice(0, 7);
 
   return {
-    id: params.id,
-    slot: params.slot,
+    id: `${input.date}:${draft.slot}`,
+    slot: draft.slot,
     date: input.date,
     startMinute: start,
-    endMinute: end,
-    title: params.title,
-    subtitle: params.subtitle,
+    endMinute: clampMinute(start + (draft.windowMinutes ?? MEAL_WINDOW_MINUTES[draft.slot])),
+    title: draft.title,
+    subtitle: dishTitle(main.length > 0 ? main : foodKeys, draft.slot),
     ingredients,
-    prepSteps: monsoon ? [monsoon, ...prepSteps].slice(0, 7) : prepSteps,
-    prepMinutes: params.prepMinutes,
+    prepSteps,
+    prepMinutes: draft.prepMinutes,
     nutrition,
-    cost,
-    whyItMatters: whyFor(params.slot, nutrition),
-    alternatives: params.alternatives ?? buildAlternatives(ctx, foodKeys),
-    hydrationMl: params.hydrationMl,
-    tags: params.tags,
+    cost: totalCost(ingredients.map((i) => i.cost)),
+    whyItMatters: whyFor(draft.slot, nutrition),
+    alternatives:
+      draft.slot === 'fruit' ? buildSeasonalAlternatives(ctx, foodKeys) : buildAlternatives(ctx, foodKeys),
+    hydrationMl: draft.hydrationMl,
+    tags: draft.tags,
     foodSafetyNote: safety.length > 0 ? `${safety.length} food-safety note${safety.length > 1 ? 's' : ''} for this meal` : undefined,
   };
 }
@@ -788,140 +854,88 @@ function usableFood(key: FoodKey, filter: DietFilter): Food | undefined {
   return food;
 }
 
-function buildBreakfast(ctx: Ctx): Meal {
-  const { input } = ctx;
-  const scale = scaleForSlot(ctx, 'breakfast');
-  const goal = input.profile.goal;
-  const highProtein = goal === 'build-muscle' || goal === 'gain-weight';
-  const canEat = (key: FoodKey): boolean => usableFood(key, ctx.filter) !== undefined;
-
-  const earlyBreakfast = input.profile.schedule.breakfastMinute < 8 * 60;
-  const specs: IngredientSpec[] = [];
-  let proteinSource: FoodKey | null = null;
-
-  // --- Protein anchor ------------------------------------------------------
-  // Eggs only when the weekly pattern says so. This is the change that stops the
-  // engine handing an egg-vegetarian two eggs every single morning.
-  const eggs = eggsAllowedToday(ctx);
-  if (eggs > 0) {
-    const perEgg = 50;
-    const grams = Math.max(50, Math.round((eggs * perEgg * scale) / 5) * 5);
-    const count = countOf(grams, perEgg);
-    proteinSource = 'egg';
-    specs.push({
-      key: 'egg',
-      grams: count * perEgg,
-      prepNote: PREP_SAFETY['egg'],
-      labelOverride: `${count} ${count === 1 ? 'egg' : 'eggs'} (boiled)`,
-    });
-  } else {
-    // No eggs today. A vegetarian used to get *nothing* here — roti, a tomato and
-    // a piece of fruit is not a breakfast with protein in it.
-    const vegProtein = highProtein ? pickProtein(ctx, 'breakfast', VEG_BREAKFAST_PROTEIN) : pickBreakfastProtein(ctx);
-    if (vegProtein) {
-      proteinSource = vegProtein;
-      const food = getFood(vegProtein)!;
-      const floor = vegProtein === 'milk' ? 150 : vegProtein === 'curd' ? 100 : vegProtein === 'sattu' ? 40 : 60;
-      const grams = scaledGrams(food.defaultPortion, scale, floor);
-      specs.push({
-        key: vegProtein,
-        grams,
-        prepNote: PROTEIN_PREP[vegProtein] ?? 'Mix or cook it with minimal oil and salt.',
-        ...(food.defaultPortion.unit === 'piece'
-          ? { labelOverride: food.defaultPortion.label }
-          : {}),
-      });
-    }
-  }
-
-  // --- Carbohydrate anchor -------------------------------------------------
-  // Pick the carbohydrate after the protein so the two roles cannot land on the
-  // same food — "sattu" chosen as both merged into a single confusing line.
-  const carb = pickCarbAnchor(ctx, 'breakfast', proteinSource ? new Set([proteinSource]) : undefined);
-  if (carb) {
-    const food = getFood(carb)!;
-    if (carb === 'roti') {
-      const grams = countOf(scaledGrams(food.defaultPortion, scale, 60), 60) * 60;
-      specs.push({
-        key: 'roti',
-        grams,
-        prepNote: 'Whole wheat rotis cooked on a dry tawa or gas tawa with no oil.',
-        labelOverride: `${Math.round(grams / 60)} ${Math.round(grams / 60) === 1 ? 'roti' : 'rotis'}`,
-      });
-    } else if (carb === 'rice' || carb === 'dal-rice-combo') {
-      specs.push({ key: carb, grams: scaledGrams(food.defaultPortion, scale, 150) });
-    } else {
-      specs.push({ key: carb, grams: scaledGrams(food.defaultPortion, scale, 40) });
-    }
-  }
-
-  // --- Vegetable to round it out ------------------------------------------
-  if (canEat('onion') && canEat('tomato') && !earlyBreakfast) {
-    specs.push({
-      key: 'tomato',
-      grams: Math.max(40, Math.round(70 * scale)),
-      optional: true,
-      prepNote: 'Chopped alongside, or stirred into the dal.',
-    });
-  }
-
-  // --- Fruit ---------------------------------------------------------------
-  // Only when breakfast is early enough that there is no mid-morning break, and
-  // then it is the *same* fruit the fruit slot uses — so this never turns into a
-  // second fruit to buy, and never puts two different fruits in one meal.
-  const fruitSlotKey = pickFruit(ctx, 'fruit');
-  if (fruitSlotKey && earlyBreakfast) {
-    const fruit = getFood(fruitSlotKey)!;
-    specs.push({
-      key: fruitSlotKey,
-      grams: scaledGrams(fruit.defaultPortion, scale, 60),
-      optional: true,
-      labelOverride: fruit.defaultPortion.label,
-    });
-  }
-
-  // Sattu is the no-cook answer when there is no time or no protein budget.
-  const sattuOK = canEat('sattu') && input.dailyBudget < 80 && regionProfile(input.profile.region).localProduce.includes('dal-mix');
-  if (sattuOK && proteinSource === null) {
-    specs.push({
-      key: 'sattu',
-      grams: scaledGrams(getFood('sattu')!.defaultPortion, scale, 30),
-      prepNote: 'Mix 40–50 g with 300 ml water, a pinch of salt and roasted cumin. Drink fresh.',
-    });
-  }
-
-  const highProteinCount = specs.filter((s) => PROTEIN_KEYS.has(s.key)).length;
-
-  return finishMeal(ctx, {
-    slot: 'breakfast',
-    id: `${input.date}:breakfast`,
-    title: 'Breakfast',
-    subtitle: describe(specs),
-    specs,
-    prepSteps: breakfastSteps(specs),
-    prepMinutes: highProteinCount > 1 ? 15 : 10,
-    hydrationMl: 350,
-    tags: highProtein ? ['high-protein', 'steady-start'] : ['steady-start'],
-    startMinute: input.profile.schedule.breakfastMinute,
-  });
+/** One neutral serving of a food; the fitting stage makes it personal. */
+function serving(key: FoodKey, extra: Partial<Omit<IngredientSpec, 'key'>> = {}): IngredientSpec {
+  return { key, grams: getFood(key)?.defaultPortion.grams ?? 100, ...extra };
 }
 
-const PROTEIN_KEYS: ReadonlySet<FoodKey> = new Set([
-  'egg', 'dal-mix', 'chana-dal', 'moong-dal', 'toor-dal', 'chana', 'rajma', 'soy-chunks',
-  'sprouts', 'besan', 'sattu', 'sattu-drink', 'milk', 'curd', 'paneer', 'peanut', 'chicken', 'fish',
-]);
+/** Last resort when every scored option is gone: any food in the pool they can eat. */
+function firstAllowed(ctx: Ctx, pool: readonly FoodKey[]): FoodKey | null {
+  return pool.find((key) => usableFood(key, ctx.filter) !== undefined) ?? null;
+}
+
+/**
+ * Which grains go with which breakfast protein. Scoring each on its own produced
+ * pairs nobody eats, such as milk with sattu or dal with ragi.
+ */
+const BREAKFAST_PAIRS: Partial<Record<FoodKey, readonly FoodKey[]>> = {
+  milk: ['oats', 'ragi', 'roti', 'poha'],
+  curd: ['roti', 'poha', 'idli'],
+  sprouts: ['poha', 'roti', 'idli'],
+  sattu: ['roti', 'poha'],
+  besan: ['roti', 'bread', 'poha'],
+  paneer: ['roti', 'bread', 'poha'],
+  tofu: ['roti', 'bread', 'poha'],
+  egg: ['roti', 'bread', 'poha', 'ragi'],
+  'toor-dal': ['idli'],
+};
+
+/** Breakfasts a chopped tomato belongs with. */
+const TOMATO_AT_BREAKFAST: ReadonlySet<FoodKey> = new Set(['egg', 'besan', 'paneer', 'tofu', 'sprouts']);
+
+function buildBreakfast(ctx: Ctx): MealDraft {
+  const { goal, schedule } = ctx.input.profile;
+  const specs: IngredientSpec[] = [];
+
+  // Eggs only when the weekly pattern says so, never every single morning.
+  const eggs = eggsAllowedToday(ctx);
+  const protein = eggs > 0 ? 'egg' : pickBreakfastProtein(ctx);
+  if (protein) {
+    specs.push(
+      protein === 'egg'
+        ? serving('egg', { grams: eggs * 50, prepNote: PREP_SAFETY.egg })
+        : serving(protein, { prepNote: PROTEIN_PREP[protein] }),
+    );
+  }
+
+  const carb =
+    pickCarb(ctx, 'breakfast', (protein && BREAKFAST_PAIRS[protein]) || CARB_BREAKFAST) ??
+    pickCarb(ctx, 'breakfast', [...CARB_BREAKFAST, 'rice']);
+  if (carb) specs.push(serving(carb));
+
+  if (protein && TOMATO_AT_BREAKFAST.has(protein) && usableFood('tomato', ctx.filter)) {
+    specs.push(serving('tomato', { grams: 60, optional: true, droppable: true }));
+  }
+
+  if (ctx.proteinTopUp >= 2) {
+    const extra = pickProtein(ctx, 'breakfast', ['milk', 'curd', 'sprouts', 'sattu', 'tofu'], new Set(protein ? [protein] : []));
+    if (extra && extra !== protein) specs.push(serving(extra, { droppable: true }));
+  }
+
+  return {
+    slot: 'breakfast',
+    title: 'Breakfast',
+    specs,
+    prepSteps: breakfastSteps,
+    prepMinutes: 15,
+    hydrationMl: 350,
+    tags: goal === 'build-muscle' || goal === 'gain-weight' ? ['high-protein', 'steady-start'] : ['steady-start'],
+    startMinute: schedule.breakfastMinute,
+  };
+}
 
 const PROTEIN_PREP: Partial<Record<FoodKey, string>> = {
   milk: 'Warm, not boiling. Boil once if you are unsure it has been boiled.',
   curd: PREP_SAFETY['curd'],
-  paneer: 'Cut and fry lightly in a teaspoon of oil, or add straight to hot rice and dal.',
+  paneer: 'Crumble or cube it and cook 3–4 minutes with onion or tomato in a teaspoon of oil.',
+  tofu: 'Press out the water, crumble it and cook 5 minutes with turmeric and salt.',
   peanut: 'Dry-roasted, or raw if you prefer. A small amount is enough.',
-  sattu: 'Mix 40–50 g with 300 ml water, a pinch of salt and roasted cumin. Drink fresh.',
+  sattu: 'Mix with 300 ml water, a pinch of salt and roasted cumin. Drink fresh.',
   'sattu-drink': 'Mix with water and a pinch of salt. No cooking.',
   chana: 'Soaked overnight if possible, or use the canned version drained and rinsed.',
   'soy-chunks': 'Soak 10 minutes, then boil 5 minutes with salt and drain.',
   sprouts: 'Wash well and eat raw, or toss with onion and salt for a minute.',
-  besan: 'Mix with water and a pinch of salt into a thin drink, or use as a coating.',
+  besan: 'Whisk with water, salt and turmeric into a thin batter and cook like a pancake on a hot tawa.',
   'chana-dal': 'Wash once, then cook with a little turmeric and salt.',
   'moong-dal': 'Wash and cook with turmeric and salt until soft.',
   'toor-dal': 'Wash, then cook with turmeric and salt until it thickens.',
@@ -930,329 +944,209 @@ const PROTEIN_PREP: Partial<Record<FoodKey, string>> = {
   fish: PREP_SAFETY['fish'],
 };
 
-function breakfastSteps(specs: readonly IngredientSpec[]): readonly string[] {
+function breakfastSteps(has: (key: FoodKey) => boolean): readonly string[] {
   const steps: string[] = [];
-  if (specs.some((s) => s.key === 'egg')) {
+  if (has('toor-dal')) steps.push('Pressure-cook the dal with turmeric, then simmer with any vegetables, tamarind and salt for the sambar.');
+  if (has('idli')) steps.push('Steam the idli batter for 10–12 minutes.');
+  if (has('egg')) {
     steps.push('Put the eggs in a pan of water, bring to a boil, then 8–10 minutes on low heat.');
     steps.push('Cool them under tap water for a minute, then peel and halve.');
   }
-  if (specs.some((s) => s.key === 'poha')) {
-    steps.push('Soak the poha for 5 minutes, drain, then add onion, a little oil and salt and stir for 4 minutes.');
-  }
-  if (specs.some((s) => s.key === 'ragi')) {
-    steps.push('Mix the ragi with water and a little salt or milk, leave for 2 minutes, and eat with fruit.');
-  }
-  if (specs.some((s) => s.key === 'roti')) {
-    steps.push('Knead a small ball of atta with water, roll thin and cook on a dry tawa. No oil needed.');
-  }
-  if (specs.some((s) => s.key === 'rice' || s.key === 'dal-rice-combo')) {
-    steps.push('Cook the rice as usual. Start it first so it is ready when you are.');
-  }
-  if (specs.some((s) => s.key === 'sattu' || s.key === 'sattu-drink')) {
-    steps.push('Mix with 300 ml water, a pinch of salt and roasted cumin. Drink it fresh.');
-  }
-  if (specs.some((s) => s.key === 'dal-mix' || s.key === 'chana-dal' || s.key === 'moong-dal')) {
-    steps.push('Start the dal first — it needs the longest. Wash, add water, a pinch of turmeric and salt.');
-  }
-  if (specs.some((s) => s.key === 'sprouts' || s.key === 'chana')) {
-    steps.push('Rinse well, drain, and toss with a pinch of salt and chopped onion.');
-  }
-  if (steps.length === 0) {
-    steps.push('Eat what you have, and add a glass of milk or curd alongside for protein.');
-  }
-  steps.push('Start with the water glass before anything else.');
+  if (has('besan')) steps.push(PROTEIN_PREP.besan ?? '');
+  if (has('paneer')) steps.push('Crumble the paneer and cook it 3–4 minutes with a little oil, salt and turmeric.');
+  if (has('tofu')) steps.push(PROTEIN_PREP.tofu ?? '');
+  if (has('poha')) steps.push('Rinse the poha, drain, then stir 4 minutes in a little oil with salt and turmeric.');
+  if (has('oats')) steps.push(has('milk') ? 'Simmer the oats in the milk for 4–5 minutes.' : 'Simmer the oats in water for 4–5 minutes with a pinch of salt.');
+  if (has('ragi')) steps.push(has('milk') ? 'Whisk the ragi into the cold milk, then simmer and stir for 5 minutes.' : 'Whisk the ragi into cold water, then simmer and stir for 5 minutes with a pinch of salt.');
+  if (has('roti')) steps.push('Knead the atta with water, roll thin and cook on a dry tawa. No oil needed.');
+  if (has('bread')) steps.push('Toast the bread on a dry tawa.');
+  if (has('rice')) steps.push('Cook the rice as usual. Start it first so it is ready when you are.');
+  if (has('sattu')) steps.push(PROTEIN_PREP.sattu ?? '');
+  if (has('sprouts')) steps.push('Rinse the sprouts well, steam 3–4 minutes, and toss with salt and lemon.');
+  steps.push('Start with a glass of water before anything else.');
   return steps;
 }
 
-function buildFruit(ctx: Ctx): Meal {
+function buildFruit(ctx: Ctx): MealDraft {
   const { input } = ctx;
-  const scale = scaleForSlot(ctx, 'fruit');
-  const fruitKey = pickFruit(ctx, 'fruit') ?? 'banana';
+  const fruitKey = pickFruit(ctx, 'fruit') ?? firstAllowed(ctx, FRUIT_POOL) ?? 'banana';
   const fruit = getFood(fruitKey)!;
-
-  const specs: IngredientSpec[] = [
-    {
-      key: fruitKey,
-      grams: scaledGrams(fruit.defaultPortion, scale, 60),
-      labelOverride: fruit.defaultPortion.label,
-    },
-  ];
-
-  const inSeason = isInSeason(fruit, input.season);
-
-  return finishMeal(ctx, {
+  return {
     slot: 'fruit',
-    id: `${input.date}:fruit`,
     title: 'Fruit break',
-    subtitle: `${fruit.name} + water`,
-    specs,
-    prepSteps: [
-      `Wash the ${fruit.name.toLowerCase()} well and cut it if you like.`,
+    specs: [serving(fruitKey)],
+    prepSteps: () => [
+      `Wash the ${fruit.name.replace(/\s*\(.*$/, '').toLowerCase()} well and cut it if you like.`,
       'Drink a glass of water alongside it.',
     ],
     prepMinutes: 3,
     hydrationMl: 400,
-    tags: inSeason ? ['in-season', 'quick'] : ['quick'],
+    tags: isInSeason(fruit, input.season) ? ['in-season', 'quick'] : ['quick'],
     startMinute: input.profile.schedule.fruitMinute,
     windowMinutes: 40,
-    alternatives: buildSeasonalAlternatives(ctx, [fruitKey]),
-  });
+  };
 }
 
-function buildLunch(ctx: Ctx): Meal {
+/** Regions where rice is the everyday grain at both main meals. */
+function isRiceRegion(ctx: Ctx): boolean {
+  const local = ctx.region.localProduce;
+  return local.includes('rice') && !local.includes('atta');
+}
+
+/** The grain for a main meal: what the region eats, then whatever the diet allows. */
+function mainGrain(ctx: Ctx, slot: 'lunch' | 'dinner'): FoodKey | null {
   const { input } = ctx;
-  const scale = scaleForSlot(ctx, 'lunch');
+  const local = ctx.region.localProduce;
+  let first: FoodKey = slot === 'lunch' ? 'rice' : 'roti';
+  if (isRiceRegion(ctx)) first = 'rice';
+  else if (slot === 'lunch') {
+    const wheatRegion = local.includes('atta') && !local.includes('rice');
+    const rotiDay = wheatRegion && Math.abs(daysApart('2026-01-01', input.date)) % 2 === 1;
+    if (rotiDay || (input.profile.goal === 'lose-fat' && ctx.perThousandKcal >= 60)) first = 'roti';
+  }
+  return firstAllowed(ctx, [first, 'roti', 'rice', 'poha', 'ragi']);
+}
+
+/** Two rotis is the neutral main meal; one is a side, not a dinner. */
+function mainGrainServing(key: FoodKey): IngredientSpec {
+  return key === 'roti' ? serving(key, { grams: 80 }) : serving(key);
+}
+
+function pushSabzi(ctx: Ctx, specs: IngredientSpec[], slot: 'lunch' | 'dinner'): void {
+  const vegKey = pickVegetable(ctx, slot);
+  if (vegKey) specs.push(serving(vegKey));
+  if (slot === 'lunch') {
+    for (const key of ['onion', 'tomato'] as const) {
+      if (key !== vegKey && usableFood(key, ctx.filter)) specs.push(serving(key, { grams: 40, optional: true, droppable: true }));
+    }
+  }
+  if (usableFood('mustard-oil', ctx.filter)) {
+    specs.push(serving('mustard-oil', { optional: true, prepNote: PREP_SAFETY['mustard-oil'] }));
+  }
+}
+
+function buildLunch(ctx: Ctx): MealDraft {
+  const { input } = ctx;
   const specs: IngredientSpec[] = [];
 
-  // Dal: the staple protein. Rotated by the scorer, not hard-coded, so a week is
-  // not seven identical bowls.
-  const dalKey = pickProtein(ctx, 'lunch', ['dal-mix', 'chana-dal', 'moong-dal', 'toor-dal']) ?? 'dal-mix';
-  const dal = getFood(dalKey)!;
-  specs.push({
-    key: dalKey,
-    grams: scaledGrams(dal.defaultPortion, scale, 120),
-    prepNote: PROTEIN_PREP[dalKey] ?? 'Wash once, then cook with a little turmeric and salt. Use minimal oil.',
-  });
+  // Rotated by the scorer, so a week is not seven identical bowls. Someone who
+  // cannot eat pulses still gets a protein here rather than plain rice.
+  const main = pickProtein(ctx, 'lunch', LUNCH_PROTEIN) ?? firstAllowed(ctx, FALLBACK_PROTEIN);
+  if (main) specs.push(serving(main, { prepNote: PROTEIN_PREP[main] }));
+  const grain = mainGrain(ctx, 'lunch');
+  if (grain) specs.push(mainGrainServing(grain));
+  pushSabzi(ctx, specs, 'lunch');
 
-  const wantsRice = input.profile.goal !== 'lose-fat' || input.dailyBudget < 120;
-  if (wantsRice && usableFood('rice', ctx.filter)) {
-    specs.push({
-      key: 'rice',
-      grams: scaledGrams(getFood('rice')!.defaultPortion, scale, 100),
-      prepNote: 'Wash twice, then cook in the usual way.',
-    });
-  } else if (usableFood('roti', ctx.filter)) {
-    const count = countOf(scaledGrams(getFood('roti')!.defaultPortion, scale, 60), 60);
-    specs.push({
-      key: 'roti',
-      grams: count * 60,
-      labelOverride: `${count} ${count === 1 ? 'roti' : 'rotis'}`,
-      prepNote: 'Cook on a dry tawa.',
-    });
+  if (ctx.perThousandKcal >= 40 && !ctx.usedToday.has('curd') && usableFood('curd', ctx.filter)) {
+    specs.push(serving('curd', { droppable: true, prepNote: PREP_SAFETY.curd }));
+  }
+  // A mixed salad usually carries onion and carrot, so it stays out of a Jain plan.
+  if (ctx.comfort >= 0.4 && input.diet.dietType !== 'jain' && usableFood('salad-plate', ctx.filter)) {
+    specs.push(serving('salad-plate', { droppable: true }));
   }
 
-  const vegKey = pickVegetable(ctx, 'lunch');
-  if (vegKey) {
-    const veg = getFood(vegKey)!;
-    specs.push({
-      key: vegKey,
-      grams: scaledGrams(veg.defaultPortion, scale, 80),
-      prepNote: 'Wash well, cut, and cook with a little oil, garlic or onion and salt. Add water and cover.',
-    });
-    if (usableFood('onion', ctx.filter)) {
-      specs.push({ key: 'onion', grams: 50, optional: true, prepNote: 'Finely chopped for the tadka.' });
-    }
-    if (usableFood('tomato', ctx.filter)) {
-      specs.push({ key: 'tomato', grams: 60, optional: true, prepNote: 'Chopped into the curry.' });
-    }
-    if (usableFood('mustard-oil', ctx.filter)) {
-      specs.push({
-        key: 'mustard-oil',
-        grams: 10,
-        optional: true,
-        prepNote: PREP_SAFETY['mustard-oil'],
-        labelOverride: '1 tbsp oil (total for the meal)',
-      });
-    }
-  }
-
-  if (usableFood('curd', ctx.filter) && input.dailyBudget >= 75) {
-    specs.push({
-      key: 'curd',
-      grams: scaledGrams(getFood('curd')!.defaultPortion, scale, 80),
-      prepNote: PREP_SAFETY['curd'],
-    });
-  }
-
-  const riceInSpecs = specs.some((s) => s.key === 'rice');
-  const steps = [
-    `Wash the ${dal.name.toLowerCase()} once and start cooking it with water, a pinch of turmeric and salt.`,
-    riceInSpecs ? 'Cook the rice in a separate pot.' : 'Make the rotis while the dal cooks.',
-    'For the sabzi, heat 1 tbsp oil, add chopped onion, then the vegetables and a little water. Cover and cook for 6–8 minutes.',
-    'Season with salt, and a spoon of oil at the end if you like.',
-    'Eat the curd with the meal or just after it, not mixed into the hot dal.',
-    'Drink water through the meal according to thirst.',
-  ];
-
-  return finishMeal(ctx, {
+  const mainName = main ? (getFood(main)?.name.replace(/\s*\(.*$/, '').toLowerCase() ?? 'dal') : null;
+  return {
     slot: 'lunch',
-    id: `${input.date}:lunch`,
     title: 'Lunch',
-    subtitle: `${dal.name} + ${riceInSpecs ? 'rice' : 'rotis'} + seasonal sabzi${specs.some((s) => s.key === 'curd') ? ' + curd' : ''}`,
     specs,
-    prepSteps: steps,
+    prepSteps: (has) => [
+      ...(mainName ? [`Start the ${mainName} first: ${(main && PROTEIN_PREP[main]) ?? 'cook with a little turmeric and salt.'}`] : []),
+      has('rice') ? 'Cook the rice in a separate pot.' : has('roti') ? 'Make the rotis while that cooks.' : 'Cook the grain alongside.',
+      `For the sabzi, heat the oil, add ${has('onion') ? 'chopped onion, then ' : ''}the vegetable and a splash of water. Cover and cook for 6–8 minutes.`,
+      ...(has('curd') ? ['Have the curd with the meal, not stirred into anything hot.'] : []),
+    ],
     prepMinutes: 30,
     hydrationMl: 500,
     tags: ['complete-meal', 'balanced'],
     startMinute: input.profile.schedule.lunchMinute,
     windowMinutes: 75,
-  });
+  };
 }
 
-function buildSnack(ctx: Ctx): Meal {
+function buildSnack(ctx: Ctx): MealDraft {
   const { input } = ctx;
-  const scale = scaleForSlot(ctx, 'snack');
   const specs: IngredientSpec[] = [];
 
-  // Rotated rather than fixed: chana one day, nuts the next, fruit the next.
-  const snackPool: FoodKey[] = ['chana-roasted', 'peanut', 'sesame-seed', 'amla', 'sprouts'];
-  const snackKey = pickProtein(ctx, 'snack', snackPool);
+  const snackKey = pickProtein(ctx, 'snack', SNACK_POOL);
+  if (snackKey) specs.push(serving(snackKey, { prepNote: SNACK_PREP[snackKey] }));
 
-  if (snackKey) {
-    const floor = snackKey === 'sesame-seed' ? 10 : snackKey === 'amla' ? 20 : 20;
-    specs.push({
-      key: snackKey,
-      grams: scaledGrams(getFood(snackKey)!.defaultPortion, scale, floor),
-      prepNote: SNACK_PREP[snackKey],
-    });
-    // A second, cheap, high-protein partner where the budget allows.
-    if (snackKey !== 'peanut' && usableFood('peanut', ctx.filter) && input.dailyBudget >= 70) {
-      specs.push({
-        key: 'peanut',
-        grams: scaledGrams(getFood('peanut')!.defaultPortion, scale, 10),
-        prepNote: 'Dry-roasted, or raw if you prefer. A small amount is enough.',
-        optional: true,
-      });
-    }
+  // The partner depends on what the budget has room for.
+  const nut: FoodKey = ctx.comfort >= 0.35 && usableFood('almond', ctx.filter) ? 'almond' : 'peanut';
+  if (snackKey !== nut && ctx.perThousandKcal >= 40 && usableFood(nut, ctx.filter)) {
+    specs.push(serving(nut, { grams: 15, droppable: true, prepNote: SNACK_PREP[nut] }));
   }
-
-  if (specs.length === 0) {
-    const fruitKey = pickFruit(ctx, 'snack') ?? 'banana';
-    const fruit = getFood(fruitKey)!;
-    specs.push({
-      key: fruitKey,
-      grams: scaledGrams(fruit.defaultPortion, scale, 60),
-      labelOverride: fruit.defaultPortion.label,
-    });
+  if (specs.length === 0 || ctx.comfort >= 0.6) {
+    const fruitKey = bestOf(ctx, 'snack', FRUIT_POOL, ctx.usedToday)?.key ?? firstAllowed(ctx, FRUIT_POOL);
+    if (fruitKey && !specs.some((s) => s.key === fruitKey)) specs.push(serving(fruitKey, { droppable: specs.length > 0 }));
   }
-
   if (input.season === 'summer' && usableFood('buttermilk', ctx.filter)) {
-    specs.push({
-      key: 'buttermilk',
-      grams: scaledGrams(getFood('buttermilk')!.defaultPortion, scale, 150),
-      optional: true,
-      prepNote: 'Add a pinch of salt, cumin and lemon.',
-    });
+    specs.push(serving('buttermilk', { optional: true, droppable: true, prepNote: 'Add a pinch of salt and roasted cumin.' }));
   }
 
-  const steps = specs.some((s) => s.key === 'chana-roasted' || s.key === 'peanut' || s.key === 'sesame-seed')
-    ? [
-        'Keep it in a small tin or jar near your desk so the snack is already there.',
-        'Have a small handful — about a quarter cup — with water.',
-      ]
-    : [
-        'Keep the fruit in a place you will actually see it.',
-        'Eat it with a glass of water, sitting down, away from the screen.',
-      ];
-
-  return finishMeal(ctx, {
+  return {
     slot: 'snack',
-    id: `${input.date}:snack`,
     title: 'Snack',
-    subtitle: describe(specs),
     specs,
-    prepSteps: steps,
+    prepSteps: (has) => [
+      ...(has('sprouts') ? ['Rinse the sprouts well, steam 3–4 minutes, and toss with salt and lemon.'] : []),
+      ...(has('chana-roasted') || has('peanut') || has('almond')
+        ? ['Keep the dry snack in a small tin near where you work, so it is already there.']
+        : []),
+      'Have it sitting down, with a glass of water.',
+    ],
     prepMinutes: 2,
     hydrationMl: 300,
     tags: ['budget', 'no-cook'],
     startMinute: input.profile.schedule.snackMinute,
     windowMinutes: 45,
-  });
+  };
 }
 
 const SNACK_PREP: Partial<Record<FoodKey, string>> = {
-  'chana-roasted': 'Roast chana until it smells nutty. Keep a handful in a container so it is not a shop stop.',
+  'chana-roasted': 'Buy it ready roasted and keep a handful in a tin.',
   peanut: 'Dry-roasted, or raw if you prefer. A small amount is enough.',
-  'sesame-seed': 'A teaspoon is enough. Sprinkle over the fruit or eat it alongside.',
-  amla: 'Chew slowly after a meal — it is sharp on an empty stomach.',
-  sprouts: 'Rinse well and eat with a pinch of salt.',
+  almond: 'Soak overnight if you like them softer.',
+  amla: 'Chew slowly after a meal. It is sharp on an empty stomach.',
+  sprouts: 'Rinse well and steam for a few minutes.',
 };
 
-function buildDinner(ctx: Ctx): Meal {
+function buildDinner(ctx: Ctx): MealDraft {
   const { input } = ctx;
-  const scale = scaleForSlot(ctx, 'dinner') * 0.92;
   const specs: IngredientSpec[] = [];
 
-  const proteinKey = pickDinnerProtein(ctx);
-  const protein = getFood(proteinKey)!;
-  specs.push({
-    key: proteinKey,
-    grams: scaledGrams(protein.defaultPortion, scale, 80),
-    prepNote: PROTEIN_PREP[proteinKey] ?? 'Cook with minimal oil and salt.',
-  });
+  const main = pickDinnerProtein(ctx);
+  if (main) specs.push(serving(main, { prepNote: PROTEIN_PREP[main] }));
+  const grain = mainGrain(ctx, 'dinner');
+  if (grain) specs.push(mainGrainServing(grain));
+  pushSabzi(ctx, specs, 'dinner');
 
-  if (usableFood('roti', ctx.filter)) {
-    const count = countOf(scaledGrams(getFood('roti')!.defaultPortion, scale, 60), 60);
-    specs.push({
-      key: 'roti',
-      grams: count * 60,
-      labelOverride: `${count} ${count === 1 ? 'roti' : 'rotis'}`,
-      prepNote: 'Cook on a dry tawa. Two or three is usually enough at night.',
-    });
+  if (ctx.perThousandKcal >= 55 && !ctx.usedToday.has('milk') && usableFood('milk', ctx.filter)) {
+    specs.push(serving('milk', { droppable: true, prepNote: 'Warm, not boiling.' }));
+  }
+  if (ctx.proteinTopUp >= 1) {
+    const booster = pickProtein(ctx, 'dinner', ['soy-chunks', 'curd', 'tofu', 'paneer', 'chana', 'sprouts'], new Set(main ? [main] : []));
+    if (booster && booster !== main) specs.push(serving(booster, { droppable: true, prepNote: PROTEIN_PREP[booster] }));
   }
 
-  const vegKey = pickVegetable(ctx, 'dinner');
-  if (vegKey) {
-    specs.push({
-      key: vegKey,
-      grams: scaledGrams(getFood(vegKey)!.defaultPortion, scale, 80),
-      prepNote: 'Wash, cut and stir-fry or cook into a light sabzi. Anything left is fine for tomorrow.',
-    });
-  }
-
-  if (usableFood('mustard-oil', ctx.filter)) {
-    specs.push({
-      key: 'mustard-oil',
-      grams: 8,
-      optional: true,
-      labelOverride: '1 tsp oil',
-      prepNote: PREP_SAFETY['mustard-oil'],
-    });
-  }
-
-  if (usableFood('milk', ctx.filter) && input.dailyBudget >= 100) {
-    specs.push({
-      key: 'milk',
-      grams: scaledGrams(getFood('milk')!.defaultPortion, scale, 150),
-      optional: true,
-      prepNote: 'Warm, not boiling. Drink before you finish eating, not straight after.',
-    });
-  }
-
-  // Protein top-up pass: when the day is short on protein, add a genuine protein
-  // source rather than shaving oil, which does nothing for the target.
-  if (ctx.proteinTopUp) {
-    const booster = pickProtein(ctx, 'dinner', ['curd', 'milk', 'soy-chunks', 'chana', 'sprouts', 'paneer', 'dal-mix']);
-    if (booster && booster !== proteinKey && !specs.some((s) => s.key === booster)) {
-      const food = getFood(booster)!;
-      specs.push({
-        key: booster,
-        grams: scaledGrams(food.defaultPortion, scale, booster === 'milk' ? 200 : 80),
-        prepNote: PROTEIN_PREP[booster] ?? 'Add it to the meal rather than cooking it separately.',
-      });
-    }
-  }
-
-  const steps: string[] = [];
-  steps.push(PROTEIN_PREP[proteinKey] ?? 'Cook the protein until it is soft and well mixed.');
-  steps.push('Make the rotis and dry-fry or lightly oil the vegetables in a separate pan.');
-  steps.push('Eat slowly, sitting down. Stop when you are comfortable, not when the plate is empty.');
-  steps.push('Finish at least an hour before bed if you can.');
-
-  return finishMeal(ctx, {
+  return {
     slot: 'dinner',
-    id: `${input.date}:dinner`,
     title: 'Dinner',
-    subtitle: describe(specs),
     specs,
-    prepSteps: steps,
+    prepSteps: (has) => [
+      (main && PROTEIN_PREP[main]) ?? 'Cook the main dish until soft and well mixed.',
+      `${has('roti') ? 'Make the rotis' : 'Cook the rice'} and cook the vegetable in a separate pan with the oil.`,
+      ...(has('milk') ? ['Have the milk warm, a little while after dinner.'] : []),
+      'Finish at least an hour before bed if you can.',
+    ],
     prepMinutes: 25,
     hydrationMl: 400,
     tags: ['lighter-evening', 'balanced'],
     startMinute: input.profile.schedule.dinnerMinute,
     windowMinutes: 70,
-  });
+  };
 }
+
 // ---------------------------------------------------------------------------
 // Candidate scoring
 //
@@ -1279,15 +1173,36 @@ function seasonScore(food: Food, season: SeasonId): number {
   return food.seasons.includes(season) ? 24 : -18;
 }
 
-/** Penalty proportional to price, scaled by how tight the budget is. */
+/**
+ * What one serving takes out of the day's money. The old version compared shop
+ * prices per kilo, so dry dal looked dearer than milk although a bowl costs less.
+ */
 function priceScore(food: Food, ctx: Ctx): number {
-  const budget = ctx.input.dailyBudget;
-  // ₹/kg is the number that matters to a shopper, so that is what is compared
-  // against the ceiling — not a per-gram figure nobody thinks in.
-  const rupeesPerKg = food.price.typicalPrice * ctx.multiplier;
-  const ceiling = budget < 90 ? 45 : budget < 140 ? 70 : budget < 220 ? 110 : 999;
-  const excess = Math.max(0, rupeesPerKg - ceiling) / ceiling;
-  return -Math.min(30, excess * 26);
+  const share = costFor(ctx, food.key, food.defaultPortion.grams).value / Math.max(1, ctx.input.dailyBudget);
+  return -Math.min(40, Math.max(0, share - 0.05) * 180);
+}
+
+/** Foods worth choosing more often once the budget has room for them. */
+const WORTH_MORE: Partial<Record<FoodKey, number>> = {
+  paneer: 16,
+  tofu: 12,
+  almond: 16,
+  milk: 5,
+  curd: 5,
+  oats: 10,
+  orange: 6,
+  sapodilla: 6,
+  pineapple: 6,
+};
+
+/** True when the user themselves said they have, want or can get this food. */
+function userVouchesFor(key: FoodKey, slot: MealSlot, ctx: Ctx): boolean {
+  const signal = ctx.availability[key];
+  return (
+    ctx.pantry.has(key) ||
+    ctx.dayPreference?.pinned[slot] === key ||
+    (signal !== undefined && signal.availability !== 'unavailable' && signal.availability !== 'too-expensive')
+  );
 }
 
 function scoreFood(food: Food, slot: MealSlot, ctx: Ctx): ScoredFood | null {
@@ -1308,11 +1223,11 @@ function scoreFood(food: Food, slot: MealSlot, ctx: Ctx): ScoredFood | null {
     const pinnedHere = ctx.dayPreference?.pinned[slot] === key;
     if (!explicit && !pinnedHere) return null;
   }
-  if (food.key !== 'rice' && EXPENSIVE_EXCLUSIONS.includes(key) && input.dailyBudget < 130) {
-    // Paneer and similar sit out on a tight budget, but stay selectable if the
-    // user has told us they are available and affordable.
-    if (foodSignal(key, ctx.availability).score < 0) return null;
-  }
+  // Tofu is here for people who cannot have paneer. For everyone else it is a
+  // speciality item, not something the corner shop has.
+  if (key === 'tofu' && usableFood('paneer', filter) && !userVouchesFor(key, slot, ctx)) return null;
+  // Paneer and similar sit out on a tight budget unless the user vouches for them.
+  if (EXPENSIVE_EXCLUSIONS.includes(key) && input.dailyBudget < 130 && !userVouchesFor(key, slot, ctx)) return null;
 
   const reasons: string[] = [];
   let score = 0;
@@ -1329,7 +1244,7 @@ function scoreFood(food: Food, slot: MealSlot, ctx: Ctx): ScoredFood | null {
   }
 
   score += priceScore(food, ctx);
-  if (score < 0 && priceScore(food, ctx) < -12) reasons.push('keeps the day affordable');
+  score += (WORTH_MORE[key] ?? 0) * ctx.comfort;
 
   // User signals from "Available near me" and the favourite control.
   const signal = foodSignal(key, ctx.availability);
@@ -1359,11 +1274,11 @@ function scoreFood(food: Food, slot: MealSlot, ctx: Ctx): ScoredFood | null {
 
     // Under a tight daily budget, prefer affordable protein density while still
     // allowing the user's pantry and variety history to win when appropriate.
-    if (input.dailyBudget < 200 && food.nutrition.protein > 0) {
-      const rupeesPerProteinGram = (food.price.typicalPrice * ctx.multiplier) / (food.nutrition.protein * 10);
-      const valueBonus = Math.max(0, Math.min(12, 8 - rupeesPerProteinGram * 1.6));
-      score += valueBonus * (input.dailyBudget < 110 ? 1.15 : 0.75);
-      if (valueBonus >= 4) reasons.push('good protein for your budget');
+    if (ctx.perThousandKcal < 110 && food.nutrition.protein > 0) {
+      const rupeesPerProteinGram = costFor(ctx, key, 1000).value / (food.nutrition.protein * 10);
+      const valueBonus = Math.max(0, Math.min(12, 12 - rupeesPerProteinGram * 8));
+      score += valueBonus * (ctx.perThousandKcal < 60 ? 1.15 : 0.75);
+      if (valueBonus >= 6) reasons.push('good protein for your budget');
     }
   }
 
@@ -1425,41 +1340,11 @@ function bestOf(
   return scored[0] ?? null;
 }
 
-/** Top N candidates, for substitution sheets and "available instead" lists. */
-function rankPool(ctx: Ctx, slot: MealSlot, pool: readonly FoodKey[], limit: number): readonly ScoredFood[] {
-  const scored: ScoredFood[] = [];
-  for (const key of pool) {
-    const food = getFood(key);
-    if (!food) continue;
-    const s = scoreFood(food, slot, ctx);
-    if (s) scored.push(s);
-  }
-  scored.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
-  return scored.slice(0, limit);
-}
-
 // ---------------------------------------------------------------------------
 // Portion scaling driven by the user's own targets
 // ---------------------------------------------------------------------------
 
-/**
- * The one multiplier that bends every gram in the day.
- *
- * `ctx.energyScale` comes from measuring a baseline pass against the user's
- * calorie target, so this is where age, height, sex, activity level and goal
- * finally reach the plate. `goalPortionFactor` then redistributes between meals —
- * a deficit plan pushes energy to breakfast, a muscle plan to lunch and dinner.
- */
-function scaleForSlot(ctx: Ctx, slot: MealSlot): number {
-  const factor = goalPortionFactor(ctx.input.profile.goal, slot);
-  const scale = clampScale(ctx.energyScale * factor);
-  return Math.round(scale * 100) / 100;
-}
-
-function clampScale(scale: number): number {
-  return Math.max(MIN_ENERGY_SCALE * 0.85, Math.min(MAX_ENERGY_SCALE, scale));
-}
-
+/** Shifts food between meals to suit the goal; the day's total is fitted separately. */
 function goalPortionFactor(
   goal: Profile['goal'],
   slot: MealSlot,
@@ -1478,11 +1363,6 @@ function goalPortionFactor(
     default:
       return 1;
   }
-}
-
-/** Rounds to the nearest whole roti / egg rather than a gram-level guess. */
-function countOf(grams: number, perUnit: number): number {
-  return Math.max(1, Math.round(grams / perUnit));
 }
 
 // ---------------------------------------------------------------------------
@@ -1508,9 +1388,14 @@ const VEG_POOL: readonly FoodKey[] = [
  * "peanut and roti" is not a breakfast. Ranking alone is not enough; the pool has
  * to contain only foods that make sense at 8am.
  */
-const VEG_BREAKFAST_PROTEIN: readonly FoodKey[] = [
-  'dal-mix', 'chana-dal', 'moong-dal', 'sprouts', 'besan', 'sattu', 'milk', 'curd', 'paneer',
-];
+const VEG_BREAKFAST_PROTEIN: readonly FoodKey[] = ['sprouts', 'besan', 'sattu', 'milk', 'curd', 'paneer', 'tofu'];
+
+const LUNCH_PROTEIN: readonly FoodKey[] = ['dal-mix', 'chana-dal', 'moong-dal', 'toor-dal'];
+
+/** For people who cannot eat pulses. Cheapest first. */
+const FALLBACK_PROTEIN: readonly FoodKey[] = ['soy-chunks', 'curd', 'egg', 'tofu', 'paneer', 'chicken', 'fish', 'milk'];
+
+const SNACK_POOL: readonly FoodKey[] = ['chana-roasted', 'peanut', 'sprouts'];
 
 /**
  * Dinner proteins, cheapest complete first. Scored, not taken in order.
@@ -1520,8 +1405,7 @@ const VEG_BREAKFAST_PROTEIN: readonly FoodKey[] = [
  * dinner quietly eats the quota and the breakfast pattern means nothing.
  */
 const DINNER_PROTEIN: readonly FoodKey[] = [
-  'dal-mix', 'chana-dal', 'moong-dal', 'toor-dal', 'chana', 'soy-chunks', 'rajma',
-  'sprouts', 'egg', 'curd', 'milk', 'paneer', 'sattu',
+  'dal-mix', 'chana-dal', 'moong-dal', 'toor-dal', 'chana', 'soy-chunks', 'rajma', 'egg', 'paneer', 'tofu',
 ];
 
 /**
@@ -1549,8 +1433,7 @@ const NEVER_AUTOBUY: readonly FoodKey[] = [
  * the local staple, so it collects a regional bonus) and the result read as
  * "peanut and rice for breakfast" — a correct answer to the wrong question.
  */
-const CARB_BREAKFAST: readonly FoodKey[] = ['roti', 'poha', 'ragi', 'sattu'];
-const CARB_MAIN: readonly FoodKey[] = ['rice', 'roti', 'dal-rice-combo'];
+const CARB_BREAKFAST: readonly FoodKey[] = ['roti', 'poha', 'ragi', 'oats'];
 
 // ---------------------------------------------------------------------------
 // Slot pickers
@@ -1590,14 +1473,16 @@ function pickProtein(
   exclude?: ReadonlySet<FoodKey>,
 ): FoodKey | null {
   const pinned = ctx.dayPreference?.pinned[slot];
-  if (pinned) return pinned;
+  if (pinned && pool.includes(pinned) && usableFood(pinned, ctx.filter)) return pinned;
   const avoid = new Set<FoodKey>(ctx.usedToday);
   for (const key of exclude ?? []) avoid.add(key);
   return bestOf(ctx, slot, pool, avoid)?.key ?? null;
 }
 
-function pickCarbAnchor(ctx: Ctx, slot: MealSlot, exclude?: ReadonlySet<FoodKey>): FoodKey | null {
-  return pickProtein(ctx, slot, slot === 'breakfast' ? CARB_BREAKFAST : CARB_MAIN, exclude);
+function pickCarb(ctx: Ctx, slot: MealSlot, pool: readonly FoodKey[]): FoodKey | null {
+  // Idli needs a wet grinder or ready batter, so it is only offered where it is everyday food.
+  const usable = pool.filter((k) => k !== 'idli' || ctx.region.localProduce.includes('idli'));
+  return bestOf(ctx, slot, usable)?.key ?? null;
 }
 
 /**
@@ -1608,7 +1493,7 @@ function pickCarbAnchor(ctx: Ctx, slot: MealSlot, exclude?: ReadonlySet<FoodKey>
  * user gets three non-veg servings a week, alternating chicken and fish, never on
  * consecutive days.
  */
-function pickDinnerProtein(ctx: Ctx): FoodKey {
+function pickDinnerProtein(ctx: Ctx): FoodKey | null {
   const { input } = ctx;
   // Eggs only join the dinner pool on a day whose egg pattern allows them, so
   // dinner cannot quietly spend the week's egg quota.
@@ -1618,15 +1503,17 @@ function pickDinnerProtein(ctx: Ctx): FoodKey {
     return !!f && isAllowed(f, ctx.filter);
   }, input.dailyBudget);
 
-  if (allowsNonVeg && allowsNonVeg.perWeek > 0 && meatServingsFor(input.date) > 0) {
-    const choice = meatChoiceFor(input.date, ['chicken', 'fish']);
+  if (allowsNonVeg && allowsNonVeg.perWeek > 0 && meatServingsFor(input.date, input.dailyBudget) > 0) {
+    // Someone who eats only one of the two gets that one on every meat day.
+    const eats = (['chicken', 'fish'] as const).filter((k) => usableFood(k, ctx.filter));
+    const choice = meatChoiceFor(input.date, eats);
     const food = choice ? getFood(choice) : null;
     if (choice && food && isAllowed(food, ctx.filter) && !ctx.filter.dislikes.has(choice)) {
       return choice;
     }
   }
 
-  return pickProtein(ctx, 'dinner', pool) ?? 'dal-mix';
+  return pickProtein(ctx, 'dinner', pool) ?? firstAllowed(ctx, FALLBACK_PROTEIN);
 }
 
 /**
@@ -1652,25 +1539,19 @@ function eggsAllowedToday(ctx: Ctx): number {
  * it wins every single morning and the daily cost quietly climbs.
  */
 function pickBreakfastProtein(ctx: Ctx): FoodKey | null {
-  const scored = rankPool(ctx, 'breakfast', VEG_BREAKFAST_PROTEIN, 6);
-  const pick = scored[0];
-  if (!pick) return null;
-  // Paneer is a breakfast luxury; do not spend it here when curd or dal will do.
-  if (pick.key === 'paneer' && ctx.input.dailyBudget < 180) {
-    return scored.find((s) => s.key === 'curd' || s.key === 'dal-mix' || s.key === 'chana-dal')?.key ?? null;
-  }
-  return pick.key;
+  // Where idli is everyday food, idli and sambar joins the rotation.
+  const sambar: readonly FoodKey[] =
+    ctx.region.localProduce.includes('idli') && usableFood('idli', ctx.filter) ? ['toor-dal'] : [];
+  const pool = [...VEG_BREAKFAST_PROTEIN, ...sambar].filter(
+    // Paneer at breakfast is a luxury; do not spend it here when curd will do.
+    (k) => k !== 'paneer' || ctx.input.dailyBudget >= 180 || userVouchesFor(k, 'breakfast', ctx),
+  );
+  return pickProtein(ctx, 'breakfast', pool) ?? firstAllowed(ctx, FALLBACK_PROTEIN);
 }
+
 // ---------------------------------------------------------------------------
 // Alternatives & substitutions
 // ---------------------------------------------------------------------------
-
-function describe(specs: readonly IngredientSpec[]): string {
-  return specs
-    .filter((s) => !s.optional)
-    .map((s) => s.displayName ?? getFood(s.key)?.name ?? s.key)
-    .join(' + ');
-}
 
 function buildAlternatives(ctx: Ctx, foodKeys: readonly FoodKey[]): readonly MealAlternative[] {
   const out: MealAlternative[] = [];
@@ -1722,7 +1603,7 @@ function bestVegetarianSwapFor(ctx: Ctx, from: FoodKey): FoodKey | null {
     from === 'egg'
       ? ['chana', 'dal-mix', 'soy-chunks', 'paneer', 'chana-dal']
       : from === 'chicken' || from === 'fish'
-        ? ['dal-mix', 'soy-chunks', 'chana', 'egg']
+        ? ['dal-mix', 'soy-chunks', 'chana']
         : [];
   return cheapestAllowed(candidates, {
     multiplier: regionMultiplier(ctx.input.profile.region),
@@ -1910,9 +1791,11 @@ export function skipOptionsFor(slot: MealSlot, plan: MealPlanInput): readonly Sk
           costDelta: 0,
         });
       }
+      const drink = isAllowed(getFood('milk')!, filter) ? 'a glass of milk' : 'a handful of peanuts';
+      const drinkOk = drink !== 'a handful of peanuts' || isAllowed(getFood('peanut')!, filter);
       out.push({
-        headline: 'Just fruit and a glass of milk',
-        detail: 'Two bananas or a guava with a glass of milk. Perfectly fine as a lighter breakfast.',
+        headline: drinkOk ? `Just fruit and ${drink}` : 'Just fruit',
+        detail: `Two bananas or a guava${drinkOk ? ` with ${drink}` : ''}. Perfectly fine as a lighter breakfast.`,
         swaps: [],
         minutesToPrepare: 2,
         costDelta: -10,
@@ -2024,3 +1907,25 @@ export function profileHash(profile: Profile, diet?: DietPreference): string {
 
 /** Useful for tests and the food-picker UI. */
 export const FOOD_DB_SIZE = FOODS.length;
+
+/**
+ * Identity of everything that shapes a stored day: the person, plus the money, prices
+ * and one-day exclusions. Without the budget in here, changing it left the archived
+ * plan at the old one. The pantry is left out on purpose, so ticking a grocery item
+ * as bought does not count as a new plan.
+ */
+function planHash(input: MealPlanInput): string {
+  const context = [
+    ENGINE_VERSION,
+    input.dailyBudget,
+    JSON.stringify(Object.entries(input.priceOverrides).sort(([a], [b]) => a.localeCompare(b))),
+    [...(input.dayPreference?.excluded ?? [])].sort().join(','),
+    JSON.stringify(input.dayPreference?.pinned ?? {}),
+  ].join('|');
+  let h = 0;
+  for (let i = 0; i < context.length; i += 1) h = (h * 31 + context.charCodeAt(i)) >>> 0;
+  return `${profileHash(input.profile, input.diet)}-${h.toString(36)}`;
+}
+
+/** Bump when the same inputs start producing a different plan. */
+const ENGINE_VERSION = 3;

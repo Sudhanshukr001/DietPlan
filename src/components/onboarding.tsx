@@ -10,12 +10,15 @@
  */
 
 import { useState, type ReactNode } from 'react';
-import { ALLERGY_OPTIONS, DIET_DESCRIPTIONS, DIET_LABELS } from '@/lib/domain/diet';
+import { ALLERGY_OPTIONS, DIET_DESCRIPTIONS, DIET_LABELS, dislikeOptions } from '@/lib/domain/diet';
 import { CONDITION_LABELS, DISCLAIMER_FULL, SAFETY_VERSION } from '@/lib/domain/safety';
 import { REGIONS } from '@/lib/domain/seasonal';
 import { ACTIVITY_LABELS, GOAL_DESCRIPTIONS, GOAL_LABELS } from '@/lib/domain/nutrition';
 import { LEVEL_DESCRIPTIONS, LEVEL_LABELS } from '@/lib/domain/fitness';
 import { defaultDiet, defaultHealth, defaultProfile, defaultSettings } from '@/lib/domain/defaults';
+import { previewDay } from '@/lib/domain/preview';
+import { BUDGET_TIERS } from '@/lib/domain/budget';
+import { contextAt } from '@/lib/app/store';
 import { deriveSchedule } from '@/lib/domain/schedule';
 import { parseMinute24 } from '@/lib/domain/time';
 import {
@@ -23,8 +26,6 @@ import {
   AGE_MIN,
   BUDGET_MAX,
   BUDGET_MIN,
-  HEIGHT_CM_MAX,
-  HEIGHT_CM_MIN,
   WEIGHT_KG_MAX,
   WEIGHT_KG_MIN,
   checkAge,
@@ -34,6 +35,8 @@ import {
   clampNumber,
   normaliseNumericText,
   parseNumericText,
+  cmToFeetInches,
+  toHeightCm,
   sanitizeNumericText,
 } from '@/lib/domain/units';
 import type {
@@ -50,7 +53,7 @@ import type {
   UserSettings,
 } from '@/lib/domain/types/index';
 import { ArrowLeft, ArrowRight, Check, Lock, Sparkles, WifiOff } from 'lucide-react';
-import { Button, Card, Chip, Choice, Field, SectionTitle, inputClass, selectClass } from './ui';
+import { Button, Card, Chip, Choice, Field, inputClass, selectClass } from './ui';
 import { BrandMark } from './brand';
 
 interface Draft {
@@ -64,6 +67,9 @@ interface Draft {
   age: string;
   sex: Sex;
   heightCm: string;
+  feet: string;
+  inches: string;
+  heightUnit: 'cm' | 'ft';
   weightKg: string;
   region: Profile['region'];
   city: string;
@@ -72,6 +78,7 @@ interface Draft {
   fitnessLevel: FitnessLevel;
   dietType: DietType;
   allergies: FoodKey[];
+  dislikes: FoodKey[];
   conditions: DeclaredCondition[];
   dailyBudget: string;
   wake: string;
@@ -85,10 +92,15 @@ function initialDraft(): Draft {
   const base = defaultProfile();
   return {
     name: '',
-    age: String(base.age),
+    // Blank on purpose. Pre-filled numbers let someone tap through and get a plan
+    // for a body that is not theirs.
+    age: '',
     sex: base.sex,
-    heightCm: String(base.heightCm),
-    weightKg: String(base.weightKg),
+    heightCm: '',
+    feet: '',
+    inches: '',
+    heightUnit: 'cm',
+    weightKg: '',
     region: base.region,
     city: '',
     activityLevel: base.activityLevel,
@@ -96,6 +108,7 @@ function initialDraft(): Draft {
     fitnessLevel: base.fitnessLevel,
     dietType: 'vegetarian',
     allergies: [],
+    dislikes: [],
     conditions: [],
     dailyBudget: '150',
     wake: '07:00',
@@ -112,7 +125,7 @@ const STEP_SUBTITLE: readonly string[] = [
   'Just enough for a safe estimate. You can change any of it later.',
   'We plan with what you actually eat and what you actually pay.',
   'Times, movement and what you are working towards.',
-  'Optional, and it only changes the wording we use — never your plan.',
+  'Optional. It changes the wording we use, not your plan.',
 ];
 
 export interface OnboardingResult {
@@ -129,6 +142,9 @@ export function Onboarding({
 }): ReactNode {
   const [step, setStep] = useState(0);
   const [draft, setDraft] = useState<Draft>(initialDraft);
+  // Errors wait until someone tries to move on; an empty form is not a mistake yet.
+  const [tried, setTried] = useState(false);
+  const [now] = useState(() => new Date());
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]): void => {
     setDraft((prev) => ({ ...prev, [key]: value }));
@@ -154,7 +170,14 @@ export function Onboarding({
   };
 
   const age = parseNumericText(draft.age);
-  const heightCm = parseNumericText(draft.heightCm);
+  const heightCm =
+    draft.heightUnit === 'cm'
+      ? parseNumericText(draft.heightCm)
+      : toHeightCm({
+          unit: 'imperial',
+          feet: parseNumericText(draft.feet) ?? 0,
+          inches: parseNumericText(draft.inches) ?? 0,
+        });
   const weightKg = parseNumericText(draft.weightKg, 1);
   const dailyBudget = parseNumericText(draft.dailyBudget);
   const exerciseMinutes = parseNumericText(draft.exerciseMinutes);
@@ -165,12 +188,12 @@ export function Onboarding({
   const heightCheck = checkHeight(heightCm);
   const weightCheck = checkWeight(weightKg);
   const budgetCheck = checkBudget(dailyBudget);
-  const vitalsProblem = [ageCheck, heightCheck, weightCheck].find((c) => !c.ok)?.message ?? '';
+  const vitalsOk = ageCheck.ok && heightCheck.ok && weightCheck.ok;
   const budgetProblem = budgetCheck.ok ? '' : budgetCheck.message;
-  const valid = vitalsProblem === '' && budgetProblem === '';
-  const stepProblem = step === 0 ? vitalsProblem : step === 1 ? budgetProblem : '';
+  const valid = vitalsOk && budgetProblem === '';
+  const stepOk = step === 0 ? vitalsOk : step === 1 ? budgetCheck.ok : true;
 
-  const finish = (): void => {
+  const buildResult = (): OnboardingResult => {
     const base = defaultProfile();
     const dietBase = defaultDiet();
     const healthBase = defaultHealth();
@@ -178,7 +201,7 @@ export function Onboarding({
     const wake = parseMinute24(draft.wake) ?? base.schedule.wakeMinute;
     const sleep = parseMinute24(draft.sleep) ?? base.schedule.sleepMinute;
     const exercise = parseMinute24(draft.exerciseMinute) ?? base.schedule.exerciseMinute;
-    onDone({
+    return {
       profile: {
         ...base,
         name: draft.name.trim(),
@@ -210,13 +233,27 @@ export function Onboarding({
         acceptedSafetyVersion: SAFETY_VERSION,
         onboardingComplete: true,
       },
-      diet: { ...dietBase, dietType: draft.dietType, allergies: [...new Set(draft.allergies)] },
-      health: { ...healthBase, declaredConditions: draft.conditions },
+      diet: { ...dietBase, dietType: draft.dietType, allergies: [...new Set(draft.allergies)], dislikes: draft.dislikes },
+      health: { ...healthBase, declaredConditions: draft.conditions.length > 0 ? draft.conditions : ['none'] },
       settings: {
         ...settingsBase,
         dailyBudget: clampNumber(dailyBudget ?? settingsBase.dailyBudget, BUDGET_MIN, BUDGET_MAX),
       },
-    });
+    };
+  };
+
+  // The real engine on the answers so far, so "is this enough money?" is answered
+  // for this person before they commit to it.
+  const preview = step === 1 && valid ? previewDay(buildResult(), contextAt(now)) : null;
+
+  const next = (): void => {
+    if (!stepOk) {
+      setTried(true);
+      return;
+    }
+    setTried(false);
+    setStep(step + 1);
+    window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
   return (
@@ -238,12 +275,7 @@ export function Onboarding({
               className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3"
               aria-current={index === step ? 'step' : undefined}
             >
-              <span
-                className={`block h-full rounded-full transition-[width] duration-500 ease-[var(--ease-out-soft)] ${
-                  index < step ? 'w-full bg-[image:var(--gradient-accent)]' : index === step ? 'w-1/2 bg-accent' : 'w-0'
-                }`}
-                style={index === step ? { animation: 'sheen 2.4s linear infinite' } : undefined}
-              />
+              <span className={`block h-full rounded-full ${index <= step ? 'w-full bg-accent' : 'w-0'}`} />
             </li>
           ))}
         </ol>
@@ -262,7 +294,7 @@ export function Onboarding({
               />
             </Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Age" hint="Years">
+              <Field label="Age (years)" error={tried ? ageCheck.message : ''} control>
                 <input
                   className={inputClass}
                   type="number"
@@ -274,7 +306,7 @@ export function Onboarding({
                   onBlur={(e) => set('age', normaliseNumericText(e.target.value))}
                 />
               </Field>
-              <Field label="Sex" hint="Used only for the energy formula">
+              <Field label="Sex, for energy needs">
                 <select
                   className={selectClass}
                   value={draft.sex}
@@ -286,19 +318,56 @@ export function Onboarding({
                   <option value="prefer-not-to-say">Prefer not to say</option>
                 </select>
               </Field>
-              <Field label="Height" hint="cm">
-                <input
-                  className={inputClass}
-                  type="number"
-                  inputMode="decimal"
-                  min={HEIGHT_CM_MIN}
-                  max={HEIGHT_CM_MAX}
-                  value={draft.heightCm}
-                  onChange={(e) => set('heightCm', sanitizeNumericText(e.target.value))}
-                  onBlur={(e) => set('heightCm', normaliseNumericText(e.target.value))}
-                />
-              </Field>
-              <Field label="Weight" hint="kg">
+              <div>
+                <Field label={draft.heightUnit === 'cm' ? 'Height (cm)' : 'Height (ft, in)'} error={tried ? heightCheck.message : ''} control={draft.heightUnit === 'cm'}>
+                  {draft.heightUnit === 'cm' ? (
+                    <input
+                      className={inputClass}
+                      inputMode="numeric"
+                      value={draft.heightCm}
+                      onChange={(e) => set('heightCm', sanitizeNumericText(e.target.value))}
+                    />
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        className={inputClass}
+                        inputMode="numeric"
+                        aria-label="Feet"
+                        value={draft.feet}
+                        onChange={(e) => set('feet', sanitizeNumericText(e.target.value))}
+                      />
+                      <input
+                        className={inputClass}
+                        inputMode="numeric"
+                        aria-label="Inches"
+                        value={draft.inches}
+                        onChange={(e) => set('inches', sanitizeNumericText(e.target.value))}
+                      />
+                    </div>
+                  )}
+                </Field>
+                <button
+                  type="button"
+                  className="focus-ring mt-1 min-h-9 rounded-md text-xs font-semibold text-accent"
+                  onClick={() =>
+                    setDraft((prev) => {
+                      if (prev.heightUnit === 'ft') {
+                        return { ...prev, heightUnit: 'cm', heightCm: heightCm === null ? '' : String(heightCm) };
+                      }
+                      const parts = heightCm === null ? null : cmToFeetInches(heightCm);
+                      return {
+                        ...prev,
+                        heightUnit: 'ft',
+                        feet: parts ? String(parts.feet) : '',
+                        inches: parts ? String(parts.inches) : '',
+                      };
+                    })
+                  }
+                >
+                  {draft.heightUnit === 'cm' ? 'Use feet and inches' : 'Use centimetres'}
+                </button>
+              </div>
+              <Field label="Weight (kg)" error={tried ? weightCheck.message : ''} control>
                 <input
                   className={inputClass}
                   type="number"
@@ -314,7 +383,7 @@ export function Onboarding({
             </div>
             <Field label="How active is a normal day for you?">
               <select
-                className={inputClass}
+                className={selectClass}
                 value={draft.activityLevel}
                 onChange={(e) => set('activityLevel', e.target.value as ActivityLevel)}
               >
@@ -325,9 +394,9 @@ export function Onboarding({
                 ))}
               </select>
             </Field>
-            <Field label="Where are you?" hint="Sets the price index and the seasonal produce list.">
+            <Field label="Where do you live?" hint="So the food and prices match your local market.">
               <select
-                className={inputClass}
+                className={selectClass}
                 value={draft.region}
                 onChange={(e) => set('region', e.target.value as Profile['region'])}
               >
@@ -337,14 +406,6 @@ export function Onboarding({
                   </option>
                 ))}
               </select>
-            </Field>
-            <Field label="City" hint="Optional">
-              <input
-                className={inputClass}
-                value={draft.city}
-                onChange={(e) => set('city', e.target.value)}
-                placeholder="Optional"
-              />
             </Field>
           </Card>
         ) : null}
@@ -379,9 +440,34 @@ export function Onboarding({
               </div>
             </Field>
 
+            <details>
+              <summary className="focus-ring flex min-h-11 cursor-pointer items-center text-[0.8125rem] font-semibold text-accent">
+                Foods you do not like{draft.dislikes.length > 0 ? ` (${draft.dislikes.length} left out)` : ''}
+              </summary>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {dislikeOptions(draft.dietType).map((food) => (
+                  <Chip
+                    key={food.key}
+                    selected={draft.dislikes.includes(food.key)}
+                    onClick={() =>
+                      set(
+                        'dislikes',
+                        draft.dislikes.includes(food.key)
+                          ? draft.dislikes.filter((k) => k !== food.key)
+                          : [...draft.dislikes, food.key],
+                      )
+                    }
+                  >
+                    {food.name}
+                  </Chip>
+                ))}
+              </div>
+            </details>
+
             <Field
               label="What is your food budget for a day?"
               hint="Roughly, for everything you eat."
+              error={budgetProblem}
               control
             >
               <div className="relative">
@@ -400,18 +486,40 @@ export function Onboarding({
                   onBlur={(e) => set('dailyBudget', normaliseNumericText(e.target.value))}
                 />
               </div>
-              {budgetProblem ? (
-                <p role="alert" className="mt-1.5 text-xs font-medium text-alert">
-                  {budgetProblem}
-                </p>
-              ) : null}
             </Field>
+            <div className="!mt-3 flex flex-wrap gap-2">
+              {BUDGET_TIERS.map((tier) => (
+                <Chip
+                  key={tier.value}
+                  selected={dailyBudget === tier.value}
+                  onClick={() => set('dailyBudget', String(tier.value))}
+                >
+                  {tier.label}
+                </Chip>
+              ))}
+            </div>
+            {preview ? (
+              <div className="!mt-4 rounded-md bg-accent-soft p-4" aria-live="polite">
+                <p className="text-sm font-semibold text-ink">
+                  {preview.plan.nutrition.suggestedBudget !== null
+                    ? `₹${dailyBudget} is tight for you. Around ₹${preview.plan.nutrition.suggestedBudget} would cover what you need.`
+                    : preview.plan.withinBudget
+                      ? `₹${dailyBudget} is enough. A day like this comes to about ₹${Math.round(preview.plan.totalCost.value)}.`
+                      : `Even a small day comes to about ₹${Math.round(preview.plan.totalCost.value)}.`}
+                </p>
+                <ul className="mt-2 grid gap-1 text-[0.8125rem] leading-relaxed text-ink-2">
+                  {preview.plan.meals.map((meal) => (
+                    <li key={meal.id}>{meal.subtitle}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
           </Card>
         ) : null}
 
         {step === 2 ? (
           <Card className="stack-8">
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               <Field label="Wake up">
                 <input
                   className={inputClass}
@@ -494,15 +602,12 @@ export function Onboarding({
 
         {step === 3 ? (
           <Card className="stack-8">
-            <div>
-              <SectionTitle title="Anything we should know?" hint="Optional. It changes the wording we use, not your plan." />
-              <p className="mt-2 text-sm text-ink-2">
-                We are a food planner, not a doctor. If any of these apply, we soften numbers and point you to a
-                professional instead of guessing.
-              </p>
-            </div>
+            <p className="text-sm leading-relaxed text-ink-2">
+              We are a food planner, not a doctor. If any of these apply, we point you to a professional instead of
+              guessing.
+            </p>
             <div className="flex flex-wrap gap-2">
-              {(Object.keys(CONDITION_LABELS) as DeclaredCondition[]).map((condition) => (
+              {(Object.keys(CONDITION_LABELS) as DeclaredCondition[]).filter((c) => c !== 'none').map((condition) => (
                 <Chip
                   key={condition}
                   tone="calm"
@@ -533,9 +638,9 @@ export function Onboarding({
       </div>
 
       <footer className="glass fixed inset-x-0 bottom-0 z-20 mx-auto grid w-full max-w-xl grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-t border-line px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 shadow-[0_-8px_24px_-12px_rgb(0_0_0/0.18)]">
-        {stepProblem ? (
+        {tried && !stepOk ? (
           <p role="alert" className="col-span-2 text-xs font-medium leading-relaxed text-alert">
-            {stepProblem}
+            Please fill in the marked fields first.
           </p>
         ) : null}
         {step > 0 ? (
@@ -545,12 +650,12 @@ export function Onboarding({
           </Button>
         ) : null}
         {step < STEPS.length - 1 ? (
-          <Button size="lg" onClick={() => setStep(step + 1)} disabled={stepProblem !== ''} fullWidth={step === 0} className={step === 0 ? 'col-span-2' : ''}>
+          <Button size="lg" onClick={next} fullWidth={step === 0} className={step === 0 ? 'col-span-2' : ''}>
             Continue
             <ArrowRight size={17} aria-hidden />
           </Button>
         ) : (
-          <Button size="lg" onClick={finish} disabled={!valid} fullWidth>
+          <Button size="lg" onClick={() => onDone(buildResult())} disabled={!valid} fullWidth>
             <Sparkles size={17} aria-hidden />
             {valid ? 'Show me my day' : 'Check your details'}
           </Button>

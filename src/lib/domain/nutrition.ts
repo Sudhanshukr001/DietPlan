@@ -229,6 +229,25 @@ export interface DailyTargets {
   readonly bmi: number;
   readonly showBmi: boolean;
   readonly basis: string;
+  /** Set when a chosen goal was softened for safety; shown to the user verbatim. */
+  readonly guardNote?: string;
+}
+
+/**
+ * Weight used for the protein target. Above BMI 25 only 40% of the extra weight
+ * counts, since body fat does not need protein the way lean tissue does.
+ */
+export function proteinReferenceWeight(weightKg: number, heightCm: number): number {
+  const atBmi25 = 25 * Math.pow(heightCm / 100, 2);
+  return weightKg <= atBmi25 ? weightKg : atBmi25 + (weightKg - atBmi25) * 0.4;
+}
+
+/** Why a calorie deficit is not applied for this person, or null when it is fine. */
+function deficitGuard(age: number, bmi: number, goal: FitnessGoal): string | null {
+  if (GOAL_CALORIE_ADJUSTMENT[goal] >= 0) return null;
+  if (age < 18) return 'You are still growing, so we do not cut calories. The plan keeps you at a steady amount.';
+  if (bmi < 18.5) return 'Your weight is already on the low side for your height, so we do not cut calories.';
+  return null;
 }
 
 export function dailyTargets(input: {
@@ -241,17 +260,20 @@ export function dailyTargets(input: {
   readonly showBmi: boolean;
 }): DailyTargets {
   const energy = dailyEnergyEstimate(input);
-  const adjusted = Math.round(energy.value * (1 + GOAL_CALORIE_ADJUSTMENT[input.goal]));
+  const bmiRaw = input.weightKg / Math.pow(input.heightCm / 100, 2);
+  const guardNote = deficitGuard(input.age, bmiRaw, input.goal);
+  const adjusted = Math.round(energy.value * (1 + (guardNote ? 0 : GOAL_CALORIE_ADJUSTMENT[input.goal])));
   const calorieTarget = Math.max(1200, adjusted);
 
-  const proteinG = Math.round(input.weightKg * GOAL_PROTEIN_PER_KG[input.goal]);
+  const proteinG = Math.round(
+    proteinReferenceWeight(input.weightKg, input.heightCm) * GOAL_PROTEIN_PER_KG[input.goal],
+  );
   // Protein at 4 kcal/g, split remainder 55:45 carbs:fat — a rounded heuristic.
   const proteinKcal = proteinG * 4;
   const remaining = Math.max(calorieTarget - proteinKcal, 300);
   const carbsG = Math.round((remaining * 0.55) / 4);
   const fatG = Math.round((remaining * 0.45) / 9);
 
-  const bmiRaw = input.weightKg / Math.pow(input.heightCm / 100, 2);
   const bmi = Math.round(bmiRaw * 10) / 10;
 
   return {
@@ -284,6 +306,7 @@ export function dailyTargets(input: {
     showBmi: input.showBmi,
     basis:
       'Estimated from your age, height, weight and activity level using a standard population formula. It is a rough guide, not a measurement.',
+    ...(guardNote ? { guardNote } : {}),
   };
 }
 

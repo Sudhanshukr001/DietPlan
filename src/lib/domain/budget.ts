@@ -15,7 +15,7 @@ import type {
   RegionId,
   SeasonId,
 } from './types/index';
-import { FOODS, getFood, proteinPerRupee, requireFood, round1 } from './data/foods';
+import { FOODS, getFood, proteinPerRupee, rawGrams, requireFood, round1 } from './data/foods';
 import { regionMultiplier } from './seasonal';
 import { estimate } from './nutrition';
 import { isAllowed } from './diet';
@@ -71,10 +71,13 @@ export function costOfPortion(
   const lowUnit = opts.override ?? food.price.low;
   const highUnit = opts.override ?? food.price.high;
 
-  const scale = grams / food.price.unitGrams;
-  const value = scale * unitPrice * opts.multiplier;
-  const low = scale * lowUnit * opts.multiplier;
-  const high = scale * highUnit * opts.multiplier;
+  const scale = rawGrams(key, grams) / food.price.unitGrams;
+  // A price the user typed is already their local price; the regional index only
+  // corrects our national averages.
+  const multiplier = opts.override !== undefined ? 1 : opts.multiplier;
+  const value = scale * unitPrice * multiplier;
+  const low = scale * lowUnit * multiplier;
+  const high = scale * highUnit * multiplier;
 
   const basis: Estimate<number>['basis'] =
     food.price.sourceNote === 'user-entry' ? 'user-entry' : food.price.sourceNote === 'derived' ? 'derived' : 'regional-average';
@@ -88,12 +91,12 @@ export function pricePerKg(
 ): number {
   const food = requireFood(key);
   const unitPrice = opts.override ?? food.price.typicalPrice;
-  const price = unitPrice * opts.multiplier;
+  const price = unitPrice * (opts.override !== undefined ? 1 : opts.multiplier);
   return food.price.unit === 'kg' ? price : (price / food.price.unitGrams) * 1000;
 }
 
 export function costOfNutrition(key: FoodKey, grams: number, multiplier: number): number {
-  return (grams / requireFood(key).price.unitGrams) * requireFood(key).price.typicalPrice * multiplier;
+  return (rawGrams(key, grams) / requireFood(key).price.unitGrams) * requireFood(key).price.typicalPrice * multiplier;
 }
 
 /**
@@ -124,7 +127,7 @@ export function buildBudgetPlan(input: {
       const override: number | undefined = input.overrides?.[food.key];
       const price = pricePerKg(food.key, { multiplier, override });
       const proteinPer100g = food.nutrition.protein;
-      const cost100 = (100 / food.price.unitGrams) * (override ?? food.price.typicalPrice) * multiplier;
+      const cost100 = costOfPortion(food.key, 100, { multiplier, ...(override !== undefined ? { override } : {}) }).value;
       const ppr = cost100 > 0 ? proteinPer100g / cost100 : 0;
       return { food, ppr: Math.round(ppr * 10) / 10, price: Math.round(price) };
     })

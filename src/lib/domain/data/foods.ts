@@ -79,11 +79,12 @@ const RAW_FOODS: readonly Food[] = [
     prepMethods: ['boiled', 'steamed', 'pressure-cooked'],
     substitutes: ['atta', 'ragi', 'poha', 'maida'],
     isRawIngredient: true,
+    cookedYield: 2.8,
     dataConfidence: 'high',
   },
   {
     key: 'atta',
-    name: 'Whole wheat flour',
+    name: 'Atta (whole wheat flour)',
     localNames: ['gehun ka atta', 'chakki atta'],
     category: 'staple',
     dietTag: 'veg',
@@ -103,22 +104,22 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'sattu',
-    name: 'Sattu (roasted wheat powder)',
+    name: 'Sattu (roasted chana flour)',
     localNames: ['sattu', 'sattoo'],
     category: 'staple',
     dietTag: 'veg',
     emoji: '🥣',
     defaultPortion: g(50),
     nutrition: {
-      calories: 380, protein: 15, carbs: 66, fat: 6, fiber: 9,
+      calories: 390, protein: 21, carbs: 60, fat: 6, fiber: 14,
       keyMicronutrients: [
-        { name: 'Protein', benefit: 'helps keep you full longer', sourceNote: 'unusual for a wheat-based powder' },
-        { name: 'Calcium', benefit: 'helps bones and teeth', sourceNote: 'higher than refined flour' },
+        { name: 'Protein', benefit: 'helps keep you full longer', sourceNote: 'from roasted chana, one of the cheapest sources' },
+        { name: 'Fibre', benefit: 'supports digestion and fullness', sourceNote: 'much higher than refined flour' },
       ],
     },
-    price: { typicalPrice: 80, low: 60, high: 110, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
-    allergens: ['gluten'],
-    seasons: ['winter', 'summer', 'post-monsoon'],
+    price: { typicalPrice: 110, low: 80, high: 150, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
+    allergens: ['gluten', 'pulses'],
+    seasons: ['all-year'],
     prepMethods: ['drink', 'laddoo', 'upma'],
     substitutes: ['poha', 'ragi'],
     isRawIngredient: true,
@@ -126,7 +127,7 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'poha',
-    name: 'Flattened rice',
+    name: 'Poha (flattened rice)',
     localNames: ['poha', 'pab'],
     category: 'staple',
     dietTag: 'veg',
@@ -146,7 +147,7 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'ragi',
-    name: 'Finger millet flour',
+    name: 'Ragi flour (finger millet)',
     localNames: ['ragi', 'mandua'],
     category: 'staple',
     dietTag: 'veg',
@@ -186,7 +187,7 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'maida',
-    name: 'Refined flour',
+    name: 'Maida (refined flour)',
     localNames: ['maida', 'nama'],
     category: 'staple',
     dietTag: 'veg',
@@ -211,17 +212,97 @@ const RAW_FOODS: readonly Food[] = [
     category: 'staple',
     dietTag: 'veg',
     emoji: '🫓',
-    defaultPortion: piece(60, '2 medium rotis'),
+    defaultPortion: piece(40, '1 roti'),
     nutrition: {
       calories: 297, protein: 9.7, carbs: 62, fat: 2.5, fiber: 6,
       keyMicronutrients: [{ name: 'Fibre', benefit: 'supports digestion and keeps you full', sourceNote: 'from whole wheat' }],
     },
-    price: { typicalPrice: 6, low: 4, high: 9, unit: 'piece', unitGrams: 60, sourceNote: 'regional-avg' },
+    price: { typicalPrice: 1.7, low: 1.3, high: 2.4, unit: 'piece', unitGrams: 40, sourceNote: 'regional-avg' },
     allergens: ['gluten'],
     seasons: ['all-year'],
     prepMethods: ['tandoor', 'tawa', 'gas-stove'],
     substitutes: ['rice', 'poha', 'bread'],
     isRawIngredient: false,
+    dataConfidence: 'high',
+  },
+  {
+    key: 'idli',
+    name: 'Idli',
+    localNames: ['idli', 'steamed rice cake'],
+    category: 'staple',
+    dietTag: 'veg',
+    emoji: '🍥',
+    defaultPortion: piece(80, '2 idlis'),
+    nutrition: {
+      calories: 135, protein: 4.2, carbs: 28, fat: 0.5, fiber: 1.3,
+      keyMicronutrients: [{ name: 'Carbohydrate', benefit: 'steady morning fuel', sourceNote: 'from fermented rice and urad dal' }],
+    },
+    price: { typicalPrice: 60, low: 45, high: 85, unit: 'kg', unitGrams: 1000, sourceNote: 'derived' },
+    allergens: ['pulses'],
+    seasons: ['all-year'],
+    prepMethods: ['steamed'],
+    substitutes: ['poha', 'roti'],
+    isRawIngredient: false,
+    dataConfidence: 'medium',
+  },
+  {
+    key: 'oats',
+    name: 'Rolled oats',
+    localNames: ['oats', 'jai'],
+    category: 'staple',
+    dietTag: 'veg',
+    emoji: '🥣',
+    defaultPortion: g(50),
+    nutrition: {
+      calories: 389, protein: 16.9, carbs: 66.3, fat: 6.9, fiber: 10.6,
+      keyMicronutrients: [{ name: 'Fibre', benefit: 'supports digestion and fullness', sourceNote: 'soluble fibre from whole oats' }],
+    },
+    price: { typicalPrice: 180, low: 140, high: 240, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
+    allergens: ['gluten'],
+    seasons: ['all-year'],
+    prepMethods: ['porridge', 'masala oats'],
+    substitutes: ['poha', 'ragi'],
+    isRawIngredient: true,
+    dataConfidence: 'high',
+  },
+  {
+    key: 'tofu',
+    name: 'Tofu',
+    localNames: ['tofu', 'soya paneer'],
+    category: 'protein',
+    dietTag: 'veg',
+    emoji: '🧈',
+    defaultPortion: g(100),
+    nutrition: {
+      calories: 120, protein: 13, carbs: 3, fat: 7, fiber: 1,
+      keyMicronutrients: [{ name: 'Protein', benefit: 'supports muscle repair', sourceNote: 'a dairy-free stand-in for paneer' }],
+    },
+    price: { typicalPrice: 220, low: 160, high: 320, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
+    allergens: ['soy'],
+    seasons: ['all-year'],
+    prepMethods: ['bhurji', 'curry'],
+    substitutes: ['soy-chunks', 'paneer'],
+    isRawIngredient: false,
+    dataConfidence: 'medium',
+  },
+  {
+    key: 'almond',
+    name: 'Almonds',
+    localNames: ['badam', 'almond'],
+    category: 'nut',
+    dietTag: 'veg',
+    emoji: '🌰',
+    defaultPortion: g(15),
+    nutrition: {
+      calories: 579, protein: 21.2, carbs: 21.6, fat: 49.9, fiber: 12.5,
+      keyMicronutrients: [{ name: 'Vitamin E', benefit: 'helps protect cells', sourceNote: 'a small handful is enough' }],
+    },
+    price: { typicalPrice: 850, low: 700, high: 1100, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
+    allergens: ['tree-nut'],
+    seasons: ['all-year'],
+    prepMethods: ['soaked', 'raw'],
+    substitutes: ['peanut', 'chana-roasted'],
+    isRawIngredient: true,
     dataConfidence: 'high',
   },
 
@@ -243,11 +324,12 @@ const RAW_FOODS: readonly Food[] = [
       ],
     },
     price: { typicalPrice: 96, low: 78, high: 125, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
-    allergens: [],
+    allergens: ['pulses'],
     seasons: ['all-year'],
     prepMethods: ['boiled', 'pressure-cooked'],
     substitutes: ['chana', 'rajma', 'soy-chunks', 'moong-dal', 'toor-dal'],
     isRawIngredient: true,
+    cookedYield: 3,
     dataConfidence: 'high',
   },
   {
@@ -263,11 +345,12 @@ const RAW_FOODS: readonly Food[] = [
       keyMicronutrients: nuts.slice(0, 2) as Micronutrient[],
     },
     price: { typicalPrice: 132, low: 110, high: 165, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
-    allergens: [],
+    allergens: ['pulses'],
     seasons: ['all-year'],
     prepMethods: ['boiled', 'pressure-cooked'],
     substitutes: ['dal-mix', 'moong-dal', 'chana-dal'],
     isRawIngredient: true,
+    cookedYield: 2.8,
     dataConfidence: 'medium',
   },
   {
@@ -286,11 +369,12 @@ const RAW_FOODS: readonly Food[] = [
       ],
     },
     price: { typicalPrice: 118, low: 98, high: 145, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
-    allergens: [],
+    allergens: ['pulses'],
     seasons: ['all-year'],
     prepMethods: ['boiled', 'pressure-cooked'],
     substitutes: ['dal-mix', 'chana-dal', 'toor-dal'],
     isRawIngredient: true,
+    cookedYield: 3.2,
     dataConfidence: 'medium',
   },
   {
@@ -309,11 +393,12 @@ const RAW_FOODS: readonly Food[] = [
       ],
     },
     price: { typicalPrice: 68, low: 55, high: 88, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
-    allergens: [],
-    seasons: ['winter', 'post-monsoon'],
+    allergens: ['pulses'],
+    seasons: ['all-year'],
     prepMethods: ['boiled', 'roasted', 'fried'],
     substitutes: ['dal-mix', 'soy-chunks', 'rajma'],
     isRawIngredient: true,
+    cookedYield: 2.2,
     dataConfidence: 'high',
   },
   {
@@ -329,11 +414,12 @@ const RAW_FOODS: readonly Food[] = [
       keyMicronutrients: nuts.slice(0, 2) as Micronutrient[],
     },
     price: { typicalPrice: 84, low: 68, high: 105, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
-    allergens: [],
+    allergens: ['pulses'],
     seasons: ['all-year'],
     prepMethods: ['boiled', 'pressure-cooked'],
     substitutes: ['dal-mix', 'moong-dal'],
     isRawIngredient: true,
+    cookedYield: 3,
     dataConfidence: 'high',
   },
   {
@@ -349,16 +435,17 @@ const RAW_FOODS: readonly Food[] = [
       keyMicronutrients: nuts.slice(0, 2) as Micronutrient[],
     },
     price: { typicalPrice: 112, low: 92, high: 138, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
-    allergens: [],
-    seasons: ['winter'],
+    allergens: ['pulses'],
+    seasons: ['all-year'],
     prepMethods: ['boiled', 'pressure-cooked'],
     substitutes: ['chana', 'dal-mix', 'beans'],
     isRawIngredient: true,
+    cookedYield: 2.6,
     dataConfidence: 'medium',
   },
   {
     key: 'soy-chunks',
-    name: 'Soy chunks (nuggets)',
+    name: 'Soya chunks',
     localNames: ['soy chunks', 'nutri nuggets', 'bari'],
     category: 'protein',
     dietTag: 'veg',
@@ -371,17 +458,18 @@ const RAW_FOODS: readonly Food[] = [
         { name: 'Iron', benefit: 'helps carry oxygen in the blood', sourceNote: 'good plant source' },
       ],
     },
-    price: { typicalPrice: 52, low: 42, high: 68, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
+    price: { typicalPrice: 120, low: 95, high: 160, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
     allergens: ['soy'],
     seasons: ['all-year'],
     prepMethods: ['boiled', 'curry', 'stir-fry'],
     substitutes: ['chana', 'dal-mix'],
     isRawIngredient: true,
+    cookedYield: 2,
     dataConfidence: 'high',
   },
   {
     key: 'besan',
-    name: 'Gram flour',
+    name: 'Besan (gram flour)',
     localNames: ['besan', 'sattu flour'],
     category: 'protein',
     dietTag: 'veg',
@@ -392,7 +480,7 @@ const RAW_FOODS: readonly Food[] = [
       keyMicronutrients: nuts.slice(0, 2) as Micronutrient[],
     },
     price: { typicalPrice: 78, low: 62, high: 98, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
-    allergens: ['gluten'],
+    allergens: ['gluten', 'pulses'],
     seasons: ['all-year'],
     prepMethods: ['roti', 'pakora', 'laddu'],
     substitutes: ['atta'],
@@ -401,7 +489,7 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'sprouts',
-    name: 'Sprouted moong/chana',
+    name: 'Sprouts (moong or chana)',
     localNames: ['sprouts', 'sprouted grams'],
     category: 'protein',
     dietTag: 'veg',
@@ -412,7 +500,7 @@ const RAW_FOODS: readonly Food[] = [
       keyMicronutrients: seasonalProduce,
     },
     price: { typicalPrice: 60, low: 45, high: 85, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
-    allergens: [],
+    allergens: ['pulses'],
     seasons: ['all-year'],
     prepMethods: ['raw-salad', 'stir-fry'],
     substitutes: ['chana', 'salad-plate'],
@@ -466,6 +554,7 @@ const RAW_FOODS: readonly Food[] = [
     prepMethods: ['grilled', 'curry', 'stir-fry'],
     substitutes: ['egg', 'soy-chunks', 'chana', 'paneer'],
     isRawIngredient: true,
+    cookedYield: 0.75,
     dataConfidence: 'medium',
   },
   {
@@ -489,6 +578,7 @@ const RAW_FOODS: readonly Food[] = [
     prepMethods: ['grilled', 'curry', 'fried'],
     substitutes: ['egg', 'chicken', 'soy-chunks'],
     isRawIngredient: true,
+    cookedYield: 0.8,
     dataConfidence: 'low',
   },
 
@@ -520,7 +610,7 @@ const RAW_FOODS: readonly Food[] = [
     category: 'dairy',
     dietTag: 'veg',
     emoji: '🥣',
-    defaultPortion: cup(150, '1/2 cup'),
+    defaultPortion: cup(150, '1 small bowl'),
     nutrition: {
       calories: 62, protein: 3.6, carbs: 4.3, fat: 3.9, fiber: 0,
       keyMicronutrients: [
@@ -680,7 +770,7 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'spinach',
-    name: 'Spinach / seasonal greens',
+    name: 'Palak (spinach)',
     localNames: ['palak', 'saagan', 'chaunsa'],
     category: 'vegetable',
     dietTag: 'veg',
@@ -704,7 +794,7 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'bottle-gourd',
-    name: 'Bottle gourd / lauki',
+    name: 'Lauki (bottle gourd)',
     localNames: ['lauki', 'dudhi'],
     category: 'vegetable',
     dietTag: 'veg',
@@ -795,7 +885,7 @@ const RAW_FOODS: readonly Food[] = [
       keyMicronutrients: seasonalProduce,
     },
     price: { typicalPrice: 52, low: 34, high: 78, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
-    allergens: [],
+    allergens: ['pulses'],
     seasons: ['monsoon', 'winter'],
     prepMethods: ['stir-fry', 'curry'],
     substitutes: ['spinach', 'cabbage', 'bottle-gourd'],
@@ -878,7 +968,7 @@ const RAW_FOODS: readonly Food[] = [
       ],
     },
     price: { typicalPrice: 60, low: 40, high: 90, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
-    allergens: [],
+    allergens: ['pulses'],
     seasons: ['winter'],
     prepMethods: ['curry', 'sabzi'],
     substitutes: ['beans', 'cauliflower'],
@@ -887,7 +977,7 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'methi',
-    name: 'Fenugreek leaves',
+    name: 'Methi (fenugreek leaves)',
     localNames: ['methi', 'methi saag'],
     category: 'vegetable',
     dietTag: 'veg',
@@ -907,7 +997,7 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'bathua',
-    name: 'Chinese spinach / amaranth leaves',
+    name: 'Bathua / chaulai leaves',
     localNames: ['bathua', 'chandan bheda'],
     category: 'vegetable',
     dietTag: 'veg',
@@ -927,7 +1017,7 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'bhindi',
-    name: 'Okra',
+    name: 'Bhindi (okra)',
     localNames: ['bhindi', 'shimla mirch', 'bendi'],
     category: 'vegetable',
     dietTag: 'veg',
@@ -1132,7 +1222,7 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'sapodilla',
-    name: 'Sapodilla (chikoo)',
+    name: 'Chikoo (sapodilla)',
     localNames: ['chikoo', 'sapodilla'],
     category: 'fruit',
     dietTag: 'veg',
@@ -1272,7 +1362,7 @@ const RAW_FOODS: readonly Food[] = [
   },
   {
     key: 'jujube',
-    name: 'Jujube (ber)',
+    name: 'Ber (jujube)',
     localNames: ['ber', 'date plum'],
     category: 'fruit',
     dietTag: 'veg',
@@ -1310,7 +1400,7 @@ const RAW_FOODS: readonly Food[] = [
     },
     price: { typicalPrice: 135, low: 110, high: 180, unit: 'kg', unitGrams: 1000, sourceNote: 'regional-avg' },
     allergens: ['peanut'],
-    seasons: ['winter', 'post-monsoon'],
+    seasons: ['all-year'],
     prepMethods: ['roasted', 'raw', 'ground'],
     substitutes: ['sesame-seed', 'chana'],
     isRawIngredient: true,
@@ -1476,7 +1566,7 @@ const RAW_FOODS: readonly Food[] = [
       ],
     },
     price: { typicalPrice: 28, low: 20, high: 40, unit: 'kg', unitGrams: 1000, sourceNote: 'derived' },
-    allergens: [],
+    allergens: ['pulses'],
     seasons: ['all-year'],
     prepMethods: ['boiled'],
     substitutes: ['roti', 'poha'],
@@ -1492,14 +1582,14 @@ const RAW_FOODS: readonly Food[] = [
     emoji: '🥤',
     defaultPortion: ml(350, '1 glass'),
     nutrition: {
-      calories: 148, protein: 5.8, carbs: 25.7, fat: 2.3, fiber: 3.5,
+      calories: 45, protein: 2.4, carbs: 6.9, fat: 0.7, fiber: 1.6,
       keyMicronutrients: [
         { name: 'Protein', benefit: 'keeps you full between meals', sourceNote: 'unusually high for a drink' },
-        { name: 'Calcium', benefit: 'helps bones and teeth stay strong', sourceNote: 'from the wheat and the optional ragi' },
+        { name: 'Calcium', benefit: 'helps bones and teeth stay strong', sourceNote: 'from the roasted chana' },
       ],
     },
     price: { typicalPrice: 22, low: 15, high: 34, unit: 'kg', unitGrams: 1000, sourceNote: 'derived' },
-    allergens: ['gluten'],
+    allergens: ['gluten', 'pulses'],
     seasons: ['summer', 'winter'],
     prepMethods: ['mixed-fresh'],
     substitutes: ['buttermilk', 'chana-roasted'],
@@ -1515,11 +1605,11 @@ const RAW_FOODS: readonly Food[] = [
     emoji: '🫘',
     defaultPortion: g(35),
     nutrition: {
-      calories: 172, protein: 9.3, carbs: 28.8, fat: 2.7, fiber: 8.2,
+      calories: 369, protein: 21, carbs: 58, fat: 5.5, fiber: 16,
       keyMicronutrients: nuts.slice(0, 2) as Micronutrient[],
     },
-    price: { typicalPrice: 76, low: 60, high: 100, unit: 'kg', unitGrams: 1000, sourceNote: 'derived' },
-    allergens: [],
+    price: { typicalPrice: 140, low: 110, high: 180, unit: 'kg', unitGrams: 1000, sourceNote: 'derived' },
+    allergens: ['pulses'],
     seasons: ['all-year'],
     prepMethods: ['roasted'],
     substitutes: ['peanut', 'soy-chunks'],
@@ -1631,11 +1721,22 @@ export function sumNutrition(items: readonly NutritionTotals[]): NutritionTotals
   );
 }
 
+/**
+ * Grams to buy for `grams` on the plate.
+ *
+ * Portions of rice, dal, chana, rajma and soya are cooked weights, but shops sell
+ * them dry. Pricing the cooked weight at the dry rate made a bowl of dal cost
+ * about three times what it really does.
+ */
+export function rawGrams(key: FoodKey, grams: number): number {
+  return grams / (requireFood(key).cookedYield ?? 1);
+}
+
 /** Cheap protein-per-rupee ranking — the backbone of the budget optimizer. */
 export function proteinPerRupee(key: FoodKey, grams = 100): number {
   const nutrition = nutritionForGrams(key, grams);
   const price = requireFood(key).price;
-  const cost = (grams / price.unitGrams) * price.typicalPrice;
+  const cost = (rawGrams(key, grams) / price.unitGrams) * price.typicalPrice;
   if (cost <= 0) return 0;
   return round1(nutrition.protein / cost);
 }
@@ -1643,7 +1744,7 @@ export function proteinPerRupee(key: FoodKey, grams = 100): number {
 export function caloriesPerRupee(key: FoodKey, grams = 100): number {
   const nutrition = nutritionForGrams(key, grams);
   const price = requireFood(key).price;
-  const cost = (grams / price.unitGrams) * price.typicalPrice;
+  const cost = (rawGrams(key, grams) / price.unitGrams) * price.typicalPrice;
   if (cost <= 0) return 0;
   return round1(nutrition.calories / cost);
 }

@@ -28,6 +28,12 @@ export function AppShell(): React.ReactNode {
     }
   }, [store.profile, store.state.settings.theme, store.state.settings.liquidGlass]);
 
+  // A new tab starts at its top, not wherever the last one was scrolled to.
+  // Braces matter: newer browsers return a promise here, which React would take for a cleanup.
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [tab]);
+
   if (!store.ready) {
     return (
       <main id="main" className="mx-auto flex w-full max-w-2xl flex-1 flex-col px-4 pb-16 pt-6">
@@ -58,7 +64,7 @@ export function AppShell(): React.ReactNode {
     <>
       <main id="main" className="flex-1">
         {tab === 'today' && <Today />}
-        {tab === 'week' && <Week upcoming={store.upcoming} today={store.today} />}
+        {tab === 'week' && <Week store={store} />}
         {tab === 'you' && <You store={store} />}
       </main>
       <BottomNav value={tab} onChange={setTab} />

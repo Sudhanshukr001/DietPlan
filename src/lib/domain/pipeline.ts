@@ -63,6 +63,11 @@ export interface DayInputs {
   readonly health: HealthPreference;
   readonly settings: UserSettings;
   readonly pantry: readonly FoodKey[];
+  /**
+   * The part of the pantry the meal choice may lean on. Items ticked off today's
+   * shopping list are left out, or buying the food would change the menu.
+   */
+  readonly planningPantry?: readonly FoodKey[];
   readonly priceOverrides: Readonly<Partial<Record<FoodKey, number>>>;
   readonly hydration: readonly HydrationEntry[];
   readonly workouts: readonly WorkoutLog[];
@@ -148,7 +153,7 @@ export function buildDay(inputs: DayInputs, ctx: EngineContext): DayResult {
     diet: inputs.diet,
     date,
     season,
-    pantry: inputs.pantry,
+    pantry: inputs.planningPantry ?? inputs.pantry,
     dailyBudget,
     priceOverrides: inputs.priceOverrides,
     targets: {

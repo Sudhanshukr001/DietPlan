@@ -170,8 +170,8 @@ export function migrate(raw: unknown): PersistedShape {
     diet: isRecord(raw.diet)
       ? {
           userId: str(raw.diet.userId, 'default'),
-          dietType: pickEnum(raw.diet.dietType, ['vegetarian', 'egg-vegetarian', 'non-vegetarian'], 'vegetarian'),
-          allergies: foodKeys(raw.diet.allergies),
+          dietType: pickEnum(raw.diet.dietType, ['vegetarian', 'egg-vegetarian', 'non-vegetarian', 'vegan', 'jain'], 'vegetarian'),
+          allergies: migrateAllergies(foodKeys(raw.diet.allergies)),
           intolerances: foodKeys(raw.diet.intolerances),
           dislikes: foodKeys(raw.diet.dislikes),
           neverAgain: foodKeys(raw.diet.neverAgain),
@@ -289,6 +289,23 @@ function strArray(v: unknown): string[] {
 /** Keeps only keys the current food database actually knows about. */
 function foodKeys(v: unknown): FoodKey[] {
   return strArray(v).filter((k): k is FoodKey => hasFood(k as FoodKey));
+}
+
+/**
+ * Bring allergy presets saved by older builds in line with today's options.
+ *
+ * Almonds joined the "tree nuts & sesame" option after people had already ticked it,
+ * so a saved sesame entry has to cover them. The old gluten preset also listed sattu
+ * and besan; both now carry the pulses tag, and keeping them would ban every dal.
+ */
+function migrateAllergies(keys: FoodKey[]): FoodKey[] {
+  const set = new Set(keys);
+  if (set.has('sesame-seed')) set.add('almond');
+  if (set.has('atta') && set.has('maida')) {
+    set.delete('sattu');
+    set.delete('besan');
+  }
+  return [...set];
 }
 
 function toBool(v: unknown, fallback: boolean): boolean {

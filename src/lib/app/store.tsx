@@ -20,6 +20,8 @@ import {
   type ReactNode,
 } from 'react';
 import { buildDay, type DayInputs, type DayResult } from '@/lib/domain/pipeline';
+import { buildUpcoming } from '@/lib/domain/week';
+import { freshPantry } from '@/lib/domain/grocery';
 import { currentStreak } from '@/lib/domain/progress';
 import { historyFromSnapshots, ROTATION_WINDOW_DAYS } from '@/lib/domain/rotation';
 import { archiveDay } from '@/lib/domain/planArchive';
@@ -78,6 +80,7 @@ type EditableProfile = Partial<
     | 'activityLevel'
     | 'sex'
     | 'region'
+    | 'schedule'
   >
 >;
 
@@ -108,6 +111,16 @@ export interface AppStore {
   updateProfile(patch: EditableProfile): void;
   updateSettings(patch: Partial<UserSettings>): void;
   updateDiet(patch: Partial<Omit<DietPreference, 'userId'>>): void;
+  updateHealth(patch: Partial<Omit<HealthPreference, 'userId'>>): void;
+  /** Leave a food out of one day only; the plan picks the next best thing. */
+  excludeForDay(key: FoodKey, day: CalendarDay): void;
+  clearExclusions(day: CalendarDay): void;
+  /** Stop suggesting a food from now on. */
+  dislikeFood(key: FoodKey): void;
+  /** What the user pays locally, ₹ per shop unit. Null goes back to our average. */
+  setLocalPrice(key: FoodKey, rupees: number | null): void;
+  /** Pantry ticks that have not gone stale. */
+  readonly pantryKeys: readonly FoodKey[];
   reset(): void;
 }
 
@@ -148,7 +161,7 @@ function streakFromSnapshots(snapshots: PersistedShape['snapshots']): number {
   return currentStreak({ dailyFractions });
 }
 
-function contextAt(now: Date): EngineContext {
+export function contextAt(now: Date): EngineContext {
   return {
     now,
     tz: APP_TZ,
@@ -223,6 +236,11 @@ export function AppStoreProvider({ children }: { readonly children: ReactNode })
   const nowMinute = now ? localMinuteOfDay(now, APP_TZ) : 0;
   const profile = state.profile;
 
+  const pantryKeys = useMemo(
+    () => freshPantry(state.pantry, now ? now.getTime() : 0),
+    [state.pantry, now],
+  );
+
   // One assembly point for pipeline inputs, so a future day and today can
   // never drift apart in how they are derived.
   const inputsFor = useCallback(
@@ -232,7 +250,11 @@ export function AppStoreProvider({ children }: { readonly children: ReactNode })
       diet: state.diet,
       health: state.health,
       settings: state.settings,
-      pantry: Object.keys(state.pantry) as FoodKey[],
+      pantry: pantryKeys,
+      planningPantry: pantryKeys.filter((key) => {
+        const added = new Date(state.pantry[key]?.updatedAt ?? '');
+        return Number.isNaN(added.getTime()) || toCalendarDay(added, APP_TZ) < date;
+      }),
       priceOverrides: state.localPriceOverrides,
       hydration: state.hydration,
       workouts: state.workouts,
@@ -254,7 +276,7 @@ export function AppStoreProvider({ children }: { readonly children: ReactNode })
       dayPreference: state.dayPreferences[date],
       writtenAt: now ? now.toISOString() : '',
     }),
-    [profile, state, now],
+    [profile, state, now, pantryKeys],
   );
 
   const day = useMemo<DayResult | null>(() => {
@@ -291,13 +313,12 @@ export function AppStoreProvider({ children }: { readonly children: ReactNode })
 
   const upcoming = useMemo<readonly DayResult[]>(() => {
     if (!profile || !now) return [];
-    const out: DayResult[] = [];
-    for (let offset = 0; offset < 7; offset += 1) {
+    const days = Array.from({ length: 7 }, (_, offset) => {
       const at = new Date(now);
       at.setDate(at.getDate() + offset);
-      out.push(buildDay(inputsFor(toCalendarDay(at, APP_TZ)), contextAt(at)));
-    }
-    return out;
+      return { date: toCalendarDay(at, APP_TZ), ctx: contextAt(at) };
+    });
+    return buildUpcoming(days, inputsFor);
   }, [inputsFor, profile, now]);
 
   const completeOnboarding = useCallback<AppStore['completeOnboarding']>((payload) => {
@@ -371,7 +392,8 @@ export function AppStoreProvider({ children }: { readonly children: ReactNode })
       type: 'update',
       fn: (prev) => {
         const pantry = { ...prev.pantry };
-        if (pantry[key]) {
+        // A stale tick is refreshed, not removed: the user sees it as not owned.
+        if (pantry[key] && freshPantry(pantry, Date.now()).includes(key)) {
           delete pantry[key];
         } else {
           pantry[key] = { quantity: pantryPortion(key), updatedAt: new Date().toISOString() };
@@ -438,6 +460,56 @@ export function AppStoreProvider({ children }: { readonly children: ReactNode })
     dispatch({ type: 'update', fn: (prev) => ({ ...prev, diet: { ...prev.diet, ...patch } }) });
   }, []);
 
+  const updateHealth = useCallback<AppStore['updateHealth']>((patch) => {
+    dispatch({ type: 'update', fn: (prev) => ({ ...prev, health: { ...prev.health, ...patch } }) });
+  }, []);
+
+  const excludeForDay = useCallback<AppStore['excludeForDay']>((key, date) => {
+    dispatch({
+      type: 'update',
+      fn: (prev) => {
+        const current = prev.dayPreferences[date] ?? { locked: false, pinned: {}, excluded: [] };
+        return {
+          ...prev,
+          dayPreferences: {
+            ...prev.dayPreferences,
+            [date]: { ...current, excluded: [...new Set([...current.excluded, key])] },
+          },
+        };
+      },
+    });
+  }, []);
+
+  const clearExclusions = useCallback<AppStore['clearExclusions']>((date) => {
+    dispatch({
+      type: 'update',
+      fn: (prev) => ({ ...prev, dayPreferences: omitKey(prev.dayPreferences, date) }),
+    });
+  }, []);
+
+  const dislikeFood = useCallback<AppStore['dislikeFood']>((key) => {
+    dispatch({
+      type: 'update',
+      fn: (prev) => ({
+        ...prev,
+        diet: { ...prev.diet, dislikes: [...new Set([...prev.diet.dislikes, key])] },
+      }),
+    });
+  }, []);
+
+  const setLocalPrice = useCallback<AppStore['setLocalPrice']>((key, rupees) => {
+    dispatch({
+      type: 'update',
+      fn: (prev) => ({
+        ...prev,
+        localPriceOverrides:
+          rupees === null
+            ? omitKey(prev.localPriceOverrides, key)
+            : { ...prev.localPriceOverrides, [key]: rupees },
+      }),
+    });
+  }, []);
+
   const reset = useCallback(() => {
     // Both stores: leaving the IndexedDB mirror behind would let a reload
     // resurrect the profile the user just asked us to delete.
@@ -458,6 +530,12 @@ export function AppStoreProvider({ children }: { readonly children: ReactNode })
     updateProfile,
     updateSettings,
     updateDiet,
+    updateHealth,
+    excludeForDay,
+    clearExclusions,
+    dislikeFood,
+    setLocalPrice,
+    pantryKeys,
     completeEvent,
     skipEvent,
     uncompleteEvent,

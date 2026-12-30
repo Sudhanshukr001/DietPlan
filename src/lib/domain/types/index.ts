@@ -45,7 +45,7 @@ export interface Portion {
 
 export type Sex = 'female' | 'male' | 'other' | 'prefer-not-to-say';
 export type UnitSystem = 'metric' | 'imperial';
-export type DietType = 'vegetarian' | 'egg-vegetarian' | 'non-vegetarian';
+export type DietType = 'vegetarian' | 'egg-vegetarian' | 'non-vegetarian' | 'vegan' | 'jain';
 export type FitnessLevel = 'beginner' | 'intermediate' | 'advanced';
 export type ActivityLevel = 'sedentary' | 'light' | 'moderate' | 'active' | 'very-active';
 export type Chronotype = 'early' | 'intermediate' | 'late';
@@ -269,6 +269,10 @@ export type FoodKey =
   | 'coffee'
   // Composite / composite-prep items the plan references directly
   | 'roti'
+  | 'idli'
+  | 'oats'
+  | 'tofu'
+  | 'almond'
   | 'dal-rice-combo'
   | 'sattu-drink'
   | 'chana-roasted'
@@ -321,6 +325,8 @@ export interface Food {
   readonly prepMethods: readonly string[];
   readonly substitutes: readonly FoodKey[];
   readonly isRawIngredient: boolean;
+  /** Cooked grams per gram bought. Set only where portions are cooked weights. */
+  readonly cookedYield?: number;
   readonly dataConfidence: 'low' | 'medium' | 'high';
 }
 
@@ -478,6 +484,8 @@ export interface GroceryItem {
   readonly category: GroceryCategory;
   readonly quantity: Portion;
   readonly buyQuantity: Portion;
+  /** Weekly list only: produce to buy on a second trip so it stays fresh. */
+  readonly laterLabel?: string;
   readonly buyUnitLabel: string;
   readonly unitCost: FoodPrice;
   readonly estimatedCost: Estimate<number>;

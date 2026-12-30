@@ -325,12 +325,20 @@ export const EGG_WEEK_PATTERN: readonly number[] = [
 /** Chicken / fish. Never on consecutive days, never more than once a day. */
 export const MEAT_WEEK_PATTERN: readonly number[] = [0, 1, 0, 0, 1, 0, 0];
 
+/** At a generous budget a third serving fits, still with a clear day between each. */
+const GENEROUS_MEAT_WEEK_PATTERN: readonly number[] = [1, 0, 1, 0, 1, 0, 0];
+const GENEROUS_MEAT_BUDGET = 400;
+
+function meatPattern(dailyBudget: number): readonly number[] {
+  return dailyBudget >= GENEROUS_MEAT_BUDGET ? GENEROUS_MEAT_WEEK_PATTERN : MEAT_WEEK_PATTERN;
+}
+
 export function eggServingsFor(date: CalendarDay): number {
   return EGG_WEEK_PATTERN[dayOfWeekIndex(date)] ?? 0;
 }
 
-export function meatServingsFor(date: CalendarDay): number {
-  return MEAT_WEEK_PATTERN[dayOfWeekIndex(date)] ?? 0;
+export function meatServingsFor(date: CalendarDay, dailyBudget = 0): number {
+  return meatPattern(dailyBudget)[dayOfWeekIndex(date)] ?? 0;
 }
 
 /**
@@ -366,7 +374,7 @@ export function weeklyQuota(
         rationale: 'at this budget dal, soy and eggs cover the protein more cheaply',
       };
     }
-    const perWeek = dailyBudget >= 260 ? MEAT_WEEK_PATTERN.reduce((s, n) => s + n, 0) : 2;
+    const perWeek = meatPattern(dailyBudget).reduce((s, n) => s + n, 0);
     return {
       perWeek,
       minPerDay: 0,
@@ -381,8 +389,8 @@ export function weeklyQuota(
 /**
  * Which of chicken/fish to use on a given meat day.
  *
- * Alternates on the ISO week number so a four-week run reads
- * chicken → fish → chicken → fish rather than four weeks of chicken.
+ * Alternates from one meat day to the next, so a week has both rather than two
+ * servings of the same one.
  */
 export function meatChoiceFor(date: CalendarDay, options: readonly FoodKey[]): FoodKey | null {
   const usable = options.filter((k) => k === 'chicken' || k === 'fish');
@@ -390,7 +398,9 @@ export function meatChoiceFor(date: CalendarDay, options: readonly FoodKey[]): F
   const [y, m, d] = date.split('-').map(Number);
   const epochDays = Math.round(Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1) / 86_400_000);
   const week = Math.floor(epochDays / 7);
-  return usable[Math.abs(week) % usable.length] ?? null;
+  // Meat days are at least two days apart, so halving the weekday separates them.
+  const position = Math.floor(dayOfWeekIndex(date) / 2);
+  return usable[Math.abs(week + position) % usable.length] ?? null;
 }
 
 // ---------------------------------------------------------------------------
